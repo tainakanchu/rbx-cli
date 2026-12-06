@@ -31,6 +31,14 @@ pub fn all() -> Vec<(&'static str, String)> {
             render(schema_for!(crate::export::ExportResult)),
         ),
         (
+            "request.link-serve.json",
+            render(schema_for!(crate::link::LinkServeRequest)),
+        ),
+        (
+            "result.link-serve.json",
+            render(schema_for!(crate::link::LinkServeResult)),
+        ),
+        (
             "result.usb-inspect.json",
             render(schema_for!(crate::usb::InspectResult)),
         ),

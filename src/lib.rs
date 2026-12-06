@@ -15,6 +15,8 @@ pub mod devices;
 pub mod error;
 pub mod export;
 pub mod grid;
+pub mod link;
+pub mod link_library;
 pub mod logging;
 pub mod output;
 pub mod protocol;
@@ -25,7 +27,7 @@ pub mod version;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Command, DevicesCommand, UsbCommand};
+use crate::cli::{Cli, Command, DevicesCommand, LinkCommand, UsbCommand};
 use crate::error::{CliError, CliResult};
 use crate::protocol::{exit, ErrorCode};
 
@@ -83,22 +85,36 @@ fn usage_error(args: &[std::ffi::OsString], error: &clap::Error) -> i32 {
     exit::USAGE
 }
 
+/// The analysis cache the flags ask for.
+fn analysis_cache(no_cache: bool, dir: Option<std::path::PathBuf>) -> cache::Cache {
+    if no_cache {
+        return cache::Cache::disabled();
+    }
+    match dir.or_else(cache::Cache::default_dir) {
+        Some(dir) => cache::Cache::at(dir),
+        None => {
+            tracing::warn!("no cache directory on this platform; analysis is not cached");
+            cache::Cache::disabled()
+        }
+    }
+}
+
 fn dispatch(command: Command) -> CliResult<()> {
     match command {
+        Command::Link(LinkCommand::Serve(args)) => {
+            let result = link::run(&link::LinkArgs {
+                input: args.input,
+                interface: args.interface,
+                cache: analysis_cache(args.no_cache, args.cache_dir),
+                jobs: args.jobs.map_or(export::DEFAULT_JOBS, usize::from),
+                stdin_control: args.stdin_control,
+                cancel_on_stdin_eof: args.cancel_on_stdin_eof,
+                ephemeral_ports: args.ephemeral_ports,
+            })?;
+            output::result(&result, || link::human(&result));
+        }
         Command::Usb(UsbCommand::Export(args)) => {
-            let cache = if args.no_cache {
-                cache::Cache::disabled()
-            } else {
-                match args.cache_dir.or_else(cache::Cache::default_dir) {
-                    Some(dir) => cache::Cache::at(dir),
-                    None => {
-                        tracing::warn!(
-                            "no cache directory on this platform; analysis is not cached"
-                        );
-                        cache::Cache::disabled()
-                    }
-                }
-            };
+            let cache = analysis_cache(args.no_cache, args.cache_dir);
             let result = export::run(&export::ExportArgs {
                 input: args.input,
                 to: args.to,

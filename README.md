@@ -75,6 +75,19 @@ rbx-cli usb inspect "/Volumes/DJ STICK" --cues    # plus cues (incl. ones saved 
 rbx-cli usb verify  "/Volumes/DJ STICK"           # read everything back; exit 3 on problems
 ```
 
+### `link serve`
+
+```sh
+rbx-cli link serve --input set.json --interface en0   # players browse and load over the network
+```
+
+Serves the same track/playlist request to CDJ/XDJ players on the DJ Link
+network the way rekordbox's LINK Export does (rbxport's `rbl-link`), until
+Ctrl+C, a `cancel` line on stdin or (with `--cancel-on-stdin-eof`) the end of
+stdin. Analysis comes from the same cache as `usb export`. Only the
+request's audio files are reachable over NFS (on Unix). See
+[docs/protocol.md](docs/protocol.md#link-serve).
+
 ### `devices`, `version`
 
 ```sh
@@ -117,9 +130,10 @@ databases.
 ## Roadmap
 
 - Phase 1 (this): USB export and sync, reading and verifying exports.
+- `link serve`: LINK Export from a request (rbxport's `rbl-link`).
 - Next: a long-running `serve` mode (JSON-RPC over stdio) with mount
-  watching, reading rekordbox's `master.db`, Pro DJ Link status and Link
-  Export.
+  watching, reading rekordbox's `master.db`, live library updates while
+  serving, and format conversion for players without FLAC/ALAC.
 
 ## License
 

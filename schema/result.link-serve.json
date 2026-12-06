@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LinkServeResult",
+  "description": "`link serve`'s result, once it has stopped.",
+  "type": "object",
+  "properties": {
+    "interface": {
+      "$ref": "#/$defs/InterfaceInfo"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LinkTrackResult"
+      }
+    },
+    "playersSeen": {
+      "description": "Players seen while serving, by device number.",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0
+      }
+    },
+    "playlists": {
+      "description": "Playlists and folders served.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "served": {
+      "description": "Tracks in the served library.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "skipped": {
+      "description": "Tracks left out (missing or unreadable source).",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "uptimeMs": {
+      "description": "How long the server ran, in milliseconds.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "interface",
+    "served",
+    "skipped",
+    "playlists",
+    "playersSeen",
+    "uptimeMs",
+    "items"
+  ],
+  "$defs": {
+    "AnalysisSource": {
+      "description": "Where a track's analysis came from.",
+      "oneOf": [
+        {
+          "description": "The analysis cache.",
+          "type": "string",
+          "const": "cache"
+        },
+        {
+          "description": "Generated in this run (and cached).",
+          "type": "string",
+          "const": "generated"
+        },
+        {
+          "description": "Taken from the device, left there by an earlier rbx-cli export.",
+          "type": "string",
+          "const": "device"
+        },
+        {
+          "description": "The caller's `analysisPath`.",
+          "type": "string",
+          "const": "supplied"
+        },
+        {
+          "description": "Exported without analysis (`analyze: never`, or nothing to use).",
+          "type": "string",
+          "const": "none"
+        },
+        {
+          "description": "Analysis failed; exported without it (see `error`).",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "`--dry-run`: would be generated.",
+          "type": "string",
+          "const": "generate"
+        }
+      ]
+    },
+    "InterfaceInfo": {
+      "description": "The network interface served on.",
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "netmask": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "address",
+        "netmask"
+      ]
+    },
+    "LinkTrackResult": {
+      "description": "One requested track's outcome.",
+      "type": "object",
+      "properties": {
+        "analysis": {
+          "$ref": "#/$defs/AnalysisSource"
+        },
+        "artwork": {
+          "type": "boolean"
+        },
+        "gridOverride": {
+          "description": "The caller's grid replaced the analysed one.",
+          "type": "boolean"
+        },
+        "index": {
+          "description": "Index in the request's `tracks`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/LinkTrackStatus"
+        },
+        "title": {
+          "type": "string"
+        },
+        "trackId": {
+          "description": "The id players see for this track (in `player.loaded` events).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "index",
+        "title",
+        "status",
+        "analysis",
+        "gridOverride",
+        "artwork",
+        "warnings"
+      ]
+    },
+    "LinkTrackStatus": {
+      "oneOf": [
+        {
+          "description": "In the served library.",
+          "type": "string",
+          "const": "served"
+        },
+        {
+          "description": "Left out: the source file is missing or unreadable.",
+          "type": "string",
+          "const": "skipped"
+        }
+      ]
+    }
+  }
+}
