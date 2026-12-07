@@ -270,7 +270,20 @@ fn a_player_browses_the_request_and_reads_only_its_tracks() {
 
     let skipped = wait_for(&lines, "track.skipped", |l| is_event(l, "track.skipped"));
     assert_eq!(skipped["data"]["ref"], "gone");
-    let started = wait_for(&lines, "link.started", |l| is_event(l, "link.started"));
+    // Where no private link can be made for a track (Windows without a
+    // writable volume root, say), it is served from its own folder and a
+    // warning says so. Unix always links.
+    let exposed = std::cell::Cell::new(false);
+    let started = wait_for(&lines, "link.started", |l| {
+        if is_event(l, "link.warning") && l["data"]["reason"] == "foldersExposed" {
+            exposed.set(true);
+        }
+        is_event(l, "link.started")
+    });
+    let exposed = exposed.get();
+    if cfg!(unix) {
+        assert!(!exposed, "Unix always stages the tracks");
+    }
     let ports = &started["data"]["ports"];
     assert_eq!(started["data"]["tracks"], 2);
     assert_eq!(started["data"]["playlists"], 2);
@@ -369,15 +382,35 @@ fn a_player_browses_the_request_and_reads_only_its_tracks() {
         std::fs::read(&alpha).unwrap()
     );
 
-    // Nothing else is reachable: not a file beside the request's tracks,
-    // not a sibling in the served folder, not the rest of the disk.
+    // Staged or not, the player gets the track and nothing outside the
+    // allowed scope: not the rest of the disk, not a way up from the file,
+    // not a folder beside the exported ones.
+    assert_eq!(
+        exposed,
+        Path::new(&served_path) == alpha,
+        "served {served_path}; the warning goes with serving the original path"
+    );
+    let (top, _) = relative.split_once('/').unwrap();
+    let mut outside = vec![
+        "etc/passwd".to_owned(),
+        format!("{relative}/../3.wav"),
+        format!("{top}/rbx-cli-not-exported/3.wav"),
+    ];
     let secret_relative = rbl_link::files::split(secret.to_str().unwrap()).unwrap().1;
-    for path in [
-        secret_relative.as_str(),
-        "etc/passwd",
-        &format!("{relative}/../3.wav"),
-        &relative.replace("1.wav", "3.wav"),
-    ] {
+    if exposed {
+        // The track's folder is served as a whole: a file beside it is
+        // reachable, which is what the warning is for.
+        assert!(
+            mounted.resolve(&secret_relative).is_ok(),
+            "{secret_relative} is exposed with the folder"
+        );
+    } else {
+        // Only the staged links: not a file beside the request's tracks,
+        // not another id in the staging folder.
+        outside.push(secret_relative);
+        outside.push(relative.replace("1.wav", "3.wav"));
+    }
+    for path in &outside {
         assert!(mounted.resolve(path).is_err(), "{path} must not resolve");
     }
 

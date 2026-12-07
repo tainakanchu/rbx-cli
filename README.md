@@ -85,7 +85,8 @@ Serves the same track/playlist request to CDJ/XDJ players on the DJ Link
 network the way rekordbox's LINK Export does (rbxport's `rbl-link`), until
 Ctrl+C, a `cancel` line on stdin or (with `--cancel-on-stdin-eof`) the end of
 stdin. Analysis comes from the same cache as `usb export`. Only the
-request's audio files are reachable over NFS (on Unix). See
+request's audio files are reachable over NFS (each is linked into a private
+folder; a `foldersExposed` warning says when one could not be). See
 [docs/protocol.md](docs/protocol.md#link-serve).
 
 ### `devices`, `version`

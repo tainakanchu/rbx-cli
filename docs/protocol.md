@@ -498,13 +498,18 @@ only interface is used, else the first the OS lists (with a `warn` log). An
 unknown name is `not_found`, with `details.interfaces` listing the
 candidates. Capability `link.serve.interface`.
 
-**What players can read**: only the request's audio files. On Unix each
-track is linked as `/tmp/rbx-cli-link-XXXX/<trackId>.<ext>` and that path is
-what players are given; nothing else on the computer resolves over NFS. On
-Windows the files are served from where they are, and rbl-link (like
-rekordbox, which exports the whole disk) then lets players read anything
-under each track's first three path components (e.g. `C:/Users/me/Music`);
-a `link.warning` event with `reason: "foldersExposed"` says so.
+**What players can read**: only the request's audio files. Each track is
+linked under a private folder of two path components and that path is what
+players are given, so nothing else on the computer resolves over NFS: on
+Unix a symlink at `/tmp/rbx-cli-link-XXXX/<trackId>.<ext>`; on Windows a
+hard link (else a symlink) at `<drive>:\rbx-cli-link-XXXX\<trackId>.<ext>`
+on the track's own volume. The folder is removed when the server stops.
+Where no link can be made for a track (on Windows: a volume root that is not
+writable, a filesystem without hard links such as FAT32/exFAT, or a network
+path), that track is served from where it is, and rbl-link (like rekordbox,
+which exports the whole disk) then lets players read anything under its
+first three path components (e.g. `C:/Users/me/Music`); one `link.warning`
+event with `reason: "foldersExposed"`, before `link.started`, says so.
 
 **Stopping**: SIGINT/SIGTERM/SIGHUP or Ctrl+C, a `cancel` line on stdin
 (request on stdin, or `--stdin-control`), or the end of stdin with

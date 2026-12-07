@@ -224,16 +224,6 @@ pub fn run(args: &LinkArgs) -> CliResult<LinkServeResult> {
     // Stage the audio, then build the library.
     output::progress("library", 0, 0, None);
     let staging = Staging::new();
-    if staging.dir.is_none() {
-        output::event(
-            "link.warning",
-            serde_json::json!({
-                "reason": "foldersExposed",
-                "message": "the audio is served from its own folders: players can read other files under each track's first three path components",
-            }),
-            "warning: the audio is served from its own folders (no private staging folder on this system)",
-        );
-    }
     let mut items = Vec::with_capacity(request.tracks.len());
     let mut tracks = Vec::new();
     let mut ids: Vec<Option<u32>> = vec![None; request.tracks.len()];
@@ -292,6 +282,16 @@ pub fn run(args: &LinkArgs) -> CliResult<LinkServeResult> {
             artwork: prep.artwork.is_some() && ids[index].is_some(),
             warnings: std::mem::take(&mut prep.warnings),
         });
+    }
+    if staging.exposed() {
+        output::event(
+            "link.warning",
+            serde_json::json!({
+                "reason": "foldersExposed",
+                "message": "some tracks are served from their own folders: players can read other files under each such track's first three path components",
+            }),
+            "warning: some tracks are served from their own folders (no private link could be made for them)",
+        );
     }
     let playlists = library_playlists(&flat, &ids);
     let built = crate::link_library::build(&tracks, &playlists).map_err(CliError::internal)?;
@@ -531,47 +531,119 @@ fn choose_interface(wanted: Option<&str>) -> CliResult<rbl_link::Interface> {
 /// Where players read the audio from. rbl-link exports each track's
 /// folder down to three path components as a whole (as rekordbox exports
 /// the whole disk), but a path of three components or fewer only as
-/// itself. So each track gets a link at `/tmp/rbx-cli-link-XXXX/<id>.<ext>`
-/// and nothing else is reachable. Where that cannot be made (Windows, or
-/// no `/tmp`), the tracks are served from where they are.
+/// itself. So each track gets a link of two components, and nothing else
+/// is reachable: on Unix a symlink at `/tmp/rbx-cli-link-XXXX/<id>.<ext>`;
+/// on Windows a hard link (same volume, no privilege needed on NTFS), else
+/// a symlink, at `<drive>:\rbx-cli-link-XXXX\<id>.<ext>` on the track's own
+/// volume. Where no link can be made the track is served from where it is,
+/// and [`Staging::exposed`] says so.
 struct Staging {
-    dir: Option<tempfile::TempDir>,
+    /// The staging folder made at each root (`/tmp`, `C:\`, …), or `None`
+    /// where it could not be made.
+    dirs: std::cell::RefCell<Vec<(PathBuf, Option<tempfile::TempDir>)>>,
+    exposed: std::cell::Cell<bool>,
 }
 
 impl Staging {
     fn new() -> Self {
-        #[cfg(unix)]
-        {
-            let dir = tempfile::Builder::new()
-                .prefix("rbx-cli-link-")
-                .tempdir_in("/tmp")
-                .map_err(|e| tracing::warn!(error = %e, "no staging folder in /tmp"))
-                .ok();
-            Self { dir }
-        }
-        #[cfg(not(unix))]
-        {
-            Self { dir: None }
+        Self {
+            dirs: std::cell::RefCell::new(Vec::new()),
+            exposed: std::cell::Cell::new(false),
         }
     }
 
+    /// Whether some track is served from its own folder.
+    fn exposed(&self) -> bool {
+        self.exposed.get()
+    }
+
     /// The path players are given for `source`.
-    fn serve(&self, id: u32, source: &Path, canonical: &Path) -> CliResult<String> {
-        let Some(dir) = &self.dir else {
-            return Ok(source.to_string_lossy().into_owned());
+    fn serve(&self, id: u32, source: &Path, canonical: &Path) -> String {
+        match self.link(id, source, canonical) {
+            Ok(link) => link.to_string_lossy().into_owned(),
+            Err(why) => {
+                tracing::warn!(path = %source.display(), %why, "track served from its own folder");
+                self.exposed.set(true);
+                source.to_string_lossy().into_owned()
+            }
+        }
+    }
+
+    fn link(&self, id: u32, source: &Path, canonical: &Path) -> Result<PathBuf, String> {
+        let root = staging_root(canonical).ok_or("no staging root for this path")?;
+        let mut dirs = self.dirs.borrow_mut();
+        let at = match dirs.iter().position(|(r, _)| *r == root) {
+            Some(at) => at,
+            None => {
+                let dir = tempfile::Builder::new()
+                    .prefix("rbx-cli-link-")
+                    .tempdir_in(&root)
+                    .map_err(|e| {
+                        tracing::warn!(root = %root.display(), error = %e, "no staging folder");
+                    })
+                    .ok();
+                dirs.push((root, dir));
+                dirs.len() - 1
+            }
         };
+        let dir = dirs[at]
+            .1
+            .as_ref()
+            .ok_or("no staging folder")?
+            .path()
+            .to_path_buf();
         let extension = source
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy()))
             .unwrap_or_default();
-        let link = dir.path().join(format!("{id}{extension}"));
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(canonical, &link)
-            .map_err(|e| CliError::io("cannot stage a track", &e))?;
-        #[cfg(not(unix))]
-        let _ = canonical;
-        Ok(link.to_string_lossy().into_owned())
+        let link = dir.join(format!("{id}{extension}"));
+        make_link(canonical, &link).map_err(|e| e.to_string())?;
+        Ok(link)
     }
+}
+
+/// The folder a track's staging folder goes in: `/tmp` on Unix; on Windows
+/// the root of the volume the file is on, as a hard link must be.
+#[cfg(unix)]
+fn staging_root(_canonical: &Path) -> Option<PathBuf> {
+    Some(PathBuf::from("/tmp"))
+}
+
+#[cfg(windows)]
+fn staging_root(canonical: &Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = canonical.components().next() else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+            Some(PathBuf::from(format!("{}:\\", char::from(drive))))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn staging_root(_canonical: &Path) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(unix)]
+fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(target, link).or_else(|hard| {
+        tracing::debug!(error = %hard, "no hard link; trying a symlink");
+        std::os::windows::fs::symlink_file(target, link)
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn make_link(_target: &Path, _link: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 // ---------------------------------------------------------------- preparation
@@ -846,7 +918,7 @@ fn library_track(
                 .and_then(|m| u32::try_from(m.duration_ms.div_ceil(1000)).ok())
         })
         .unwrap_or(0);
-    let served_path = staging.serve(id, &prep.source, &stamp.canonical)?;
+    let served_path = staging.serve(id, &prep.source, &stamp.canonical);
     Ok((
         LibraryTrack {
             id,
