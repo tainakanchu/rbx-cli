@@ -407,11 +407,17 @@ pub const MAX_ID: u64 = (1 << 63) - 1;
 /// end of the first JSON document only, so the stream can carry control
 /// lines afterwards; the remaining reader is returned for that.
 pub fn read(input: &str) -> CliResult<(ExportRequest, Option<std::io::BufReader<std::io::Stdin>>)> {
+    read_as(input)
+}
+
+/// [`read`] for any request document type.
+pub fn read_as<T: serde::de::DeserializeOwned>(
+    input: &str,
+) -> CliResult<(T, Option<std::io::BufReader<std::io::Stdin>>)> {
     if input == "-" {
         let mut reader = std::io::BufReader::new(std::io::stdin());
         let request = {
-            let mut stream =
-                serde_json::Deserializer::from_reader(&mut reader).into_iter::<ExportRequest>();
+            let mut stream = serde_json::Deserializer::from_reader(&mut reader).into_iter::<T>();
             match stream.next() {
                 Some(Ok(request)) => request,
                 Some(Err(e)) => {
@@ -426,7 +432,9 @@ pub fn read(input: &str) -> CliResult<(ExportRequest, Option<std::io::BufReader<
     std::fs::File::open(input)
         .and_then(|mut f| f.read_to_string(&mut text))
         .map_err(|e| CliError::io(&format!("cannot read request {input}"), &e))?;
-    Ok((parse(&text)?, None))
+    let request = serde_json::from_str(&text)
+        .map_err(|e| CliError::invalid(format!("invalid request: {e}")))?;
+    Ok((request, None))
 }
 
 /// Parses a request document.

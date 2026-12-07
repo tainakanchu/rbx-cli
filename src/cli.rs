@@ -30,6 +30,9 @@ pub enum Command {
     /// Write, read and check USB exports.
     #[command(subcommand)]
     Usb(UsbCommand),
+    /// Serve a library to players on the DJ Link network (LINK Export).
+    #[command(subcommand)]
+    Link(LinkCommand),
     /// Volumes an export could go to.
     #[command(subcommand)]
     Devices(DevicesCommand),
@@ -101,6 +104,46 @@ pub struct ExportCli {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum LinkCommand {
+    /// Serve tracks and playlists to CDJ/XDJ players over the network, as
+    /// rekordbox's LINK Export does, until cancelled.
+    Serve(LinkServeCli),
+}
+
+#[derive(Debug, Args)]
+pub struct LinkServeCli {
+    /// The request document (JSON); `-` reads stdin.
+    #[arg(long, short, default_value = "-", value_name = "FILE")]
+    pub input: String,
+    /// The network interface the players are on: its name (`en0`,
+    /// `Ethernet 2`) or IPv4 address [default: the only one, else the first].
+    #[arg(long, value_name = "NAME|IP")]
+    pub interface: Option<String>,
+    /// Analysis cache directory [default: the platform cache dir +
+    /// rbx-cli/analysis].
+    #[arg(long, value_name = "DIR", conflicts_with = "no_cache")]
+    pub cache_dir: Option<PathBuf>,
+    /// Do not read or write the analysis cache.
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Tracks analysed at once [default: 3].
+    #[arg(long, short, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=64))]
+    pub jobs: Option<u16>,
+    /// Watch stdin for a `cancel` line even when the request comes from a
+    /// file (a request read from stdin always enables this).
+    #[arg(long)]
+    pub stdin_control: bool,
+    /// Stop when stdin ends (implies --stdin-control): when the parent
+    /// process dies, its end of the pipe closes and the server stops.
+    #[arg(long)]
+    pub cancel_on_stdin_eof: bool,
+    /// Bind every port ephemerally instead of rekordbox's (for tests on
+    /// `--interface loopback`; players cannot find such a server).
+    #[arg(long, hide = true)]
+    pub ephemeral_ports: bool,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum DevicesCommand {
     /// List mounted volumes and the library each holds.
     List,
@@ -119,6 +162,7 @@ impl Command {
             Self::Usb(UsbCommand::Export(_)) => "usb.export",
             Self::Usb(UsbCommand::Inspect { .. }) => "usb.inspect",
             Self::Usb(UsbCommand::Verify { .. }) => "usb.verify",
+            Self::Link(LinkCommand::Serve(_)) => "link.serve",
             Self::Devices(DevicesCommand::List) => "devices.list",
             Self::Devices(DevicesCommand::Eject { .. }) => "devices.eject",
             Self::Version => "version",

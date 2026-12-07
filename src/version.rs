@@ -37,6 +37,13 @@ pub const CAPABILITIES: &[&str] = &[
     "usb.export.conflictReasons",
     "usb.export.keepDeviceChanges",
     "usb.export.keptAndFailedItems",
+    "link.serve",
+    "link.serve.interface",
+    "link.serve.analysis",
+    "link.serve.cues",
+    "link.serve.artwork",
+    "link.serve.stdinCancel",
+    "link.serve.stdinEofCancel",
 ];
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

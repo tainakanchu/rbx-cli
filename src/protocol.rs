@@ -34,7 +34,8 @@ pub struct Progress {
     /// The command reporting, e.g. `usb.export`.
     pub command: String,
     /// The current phase. For `usb.export`: `preparing`, `analyzing`,
-    /// `checking`, `copying`, `database`, `verifying`, `publishing`.
+    /// `checking`, `copying`, `database`, `verifying`, `publishing`. For
+    /// `link.serve`: `analyze`, `library`.
     pub phase: String,
     /// Items completed so far in this phase.
     pub current: u64,
@@ -147,6 +148,12 @@ pub enum ErrorCode {
     Unsupported,
     /// An I/O error not covered above.
     Io,
+    /// `link serve`: a network port could not be bound (usually rekordbox
+    /// or another LINK application holds it; see the message).
+    PortUnavailable,
+    /// `link serve`: the link went down (the interface lost its address,
+    /// or no device number could be had).
+    LinkDown,
     /// Anything else.
     Internal,
 }

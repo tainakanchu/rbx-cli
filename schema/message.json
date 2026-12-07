@@ -129,6 +129,16 @@
           "const": "io"
         },
         {
+          "description": "`link serve`: a network port could not be bound (usually rekordbox\nor another LINK application holds it; see the message).",
+          "type": "string",
+          "const": "port_unavailable"
+        },
+        {
+          "description": "`link serve`: the link went down (the interface lost its address,\nor no device number could be had).",
+          "type": "string",
+          "const": "link_down"
+        },
+        {
           "description": "Anything else.",
           "type": "string",
           "const": "internal"
@@ -265,7 +275,7 @@
           ]
         },
         "phase": {
-          "description": "The current phase. For `usb.export`: `preparing`, `analyzing`,\n`checking`, `copying`, `database`, `verifying`, `publishing`.",
+          "description": "The current phase. For `usb.export`: `preparing`, `analyzing`,\n`checking`, `copying`, `database`, `verifying`, `publishing`. For\n`link.serve`: `analyze`, `library`.",
           "type": "string"
         },
         "protocol": {

@@ -14,6 +14,7 @@ grids. JSON Schemas generated from the implementation are in
 - [Analysis, caching and performance](#analysis-caching-and-performance)
 - [Cues](#cues)
 - [Beat grids](#beat-grids)
+- [`link serve`](#link-serve)
 - [`usb inspect`](#usb-inspect), [`usb verify`](#usb-verify),
   [`devices list` / `devices eject`](#devices), [`version`](#version)
 - [Versioning policy](#versioning-policy)
@@ -27,6 +28,7 @@ rbx-cli [--json] [--quiet] [--log-level LEVEL] <command> [args]
 | Command | Purpose | Result schema |
 | --- | --- | --- |
 | `usb export [--input FILE\|-] [--to DIR] [--dry-run] [--cache-dir DIR \| --no-cache] [--jobs N] [--stdin-control] [--cancel-on-stdin-eof]` | Export / incrementally sync tracks and playlists to a USB root | `result.usb-export.json` |
+| `link serve [--input FILE\|-] [--interface NAME\|IP] [--cache-dir DIR \| --no-cache] [--jobs N] [--stdin-control] [--cancel-on-stdin-eof]` | Serve tracks and playlists to players on the DJ Link network (LINK Export) until stopped | `result.link-serve.json` |
 | `usb inspect ROOT [--summary] [--cues]` | What an export holds | `result.usb-inspect.json` |
 | `usb verify ROOT` | Read an export back and check it | `result.usb-verify.json` |
 | `devices list` | Mounted volumes and their libraries | `result.devices-list.json` |
@@ -78,6 +80,8 @@ optional `item` (`index` into the request's `tracks`, `ref`, `title`).
 | `track.skipped` | `index`, `ref`, `path`, `reason` (`missing`) |
 | `track.warning` | `index`, `ref`, `message` (analysis failed, unreadable artwork, grid ignored…) |
 
+`link serve` adds its own events; see [`link serve`](#link-serve).
+
 **log** — diagnostics (`level`: `error`/`warn`/`info`/`debug`/`trace`,
 `message`, `target`). Never needed to interpret a result. The level is
 `--log-level`, else `RBX_CLI_LOG` (an `EnvFilter` directive), else `warn`.
@@ -111,6 +115,8 @@ optional `details`.
 | `verification_failed` | The export did not read back correctly (`details` has the report) |
 | `cancelled` | SIGINT/SIGTERM/SIGHUP, Ctrl+C/Ctrl+Break, or a `cancel` line |
 | `io` | Other I/O errors |
+| `port_unavailable` | `link serve`: a LINK port could not be bound (usually rekordbox, or another LINK application, holds it; the message names the port) |
+| `link_down` | `link serve`: the link went down (the interface lost its address, or no device number could be had) |
 | `internal` | Anything else (including `exportLibrary.db` failures) |
 
 ### Conflict reasons
@@ -451,6 +457,96 @@ decoded again. `bpm` ≤ 655.35 (the format's limit). A track without
 analysis (`analyze: never` and no `analysisPath`) gets no grid
 (`track.warning`).
 
+## `link serve`
+
+Serves a library to CDJ/XDJ players on the same network the way rekordbox's
+**LINK Export** does: players browse it from their own screens (the
+database server), load tracks, and read the audio over NFS. Built on
+rbxport's `rbl-link`, which joins the link as `rekordbox` (keep-alive and
+status packets, device number negotiation), answers the remote-database
+protocol and serves a read-only NFSv2 tree (portmap on UDP 50111, NFS on
+2049, the port-query service on TCP 12523). Runs until stopped.
+
+```
+rbx-cli --json link serve --input library.json [--interface en0|192.168.1.10] [--cancel-on-stdin-eof]
+```
+
+**Request** (`schema/request.link-serve.json`): `protocol`, `options`,
+`tracks` and `playlists`. Tracks and playlists have the `usb export` shapes
+and validation. Differences from `usb export`:
+
+- `tracks[].cues`: absent means no cues (there is no device to keep cues
+  from); `beatGrid` replaces the analysed grid as in `usb export`.
+- `tracks[].id` and `playlists[].id` are accepted but not used: players see
+  track ids 1, 2, … in request order (reported as `items[].trackId` and in
+  `player.loaded`) and playlist ids in display order.
+- A track whose file is missing is left out (`track.skipped`) and dropped
+  from its playlists.
+- `options`: `analyze`, `analysis`, `readTags`, `embeddedArtwork` as in
+  `usb export`, and `allowRekordboxRunning` (default false: a running
+  rekordbox is refused with `rekordbox_running`, since it holds the LINK
+  ports).
+
+Analysis uses the same cache as `usb export` (same key: file content and
+analyser settings), so tracks exported or served before are not analysed
+again. It is done up front, before the server starts.
+
+**Interface**: `--interface` names the network interface the players are on
+(its OS name or its IPv4 address; USB-cable all-in-one units appear as an
+interface of their own, often with a 169.254.x.x address). Without it, the
+only interface is used, else the first the OS lists (with a `warn` log). An
+unknown name is `not_found`, with `details.interfaces` listing the
+candidates. Capability `link.serve.interface`.
+
+**What players can read**: only the request's audio files. Each track is
+linked under a private folder of two path components and that path is what
+players are given, so nothing else on the computer resolves over NFS: on
+Unix a symlink at `/tmp/rbx-cli-link-XXXX/<trackId>.<ext>`; on Windows a
+hard link (else a symlink) at `<drive>:\rbx-cli-link-XXXX\<trackId>.<ext>`
+on the track's own volume. The folder is removed when the server stops.
+Where no link can be made for a track (on Windows: a volume root that is not
+writable, a filesystem without hard links such as FAT32/exFAT, or a network
+path), that track is served from where it is, and rbl-link (like rekordbox,
+which exports the whole disk) then lets players read anything under its
+first three path components (e.g. `C:/Users/me/Music`); one `link.warning`
+event with `reason: "foldersExposed"`, before `link.started`, says so.
+
+**Stopping**: SIGINT/SIGTERM/SIGHUP or Ctrl+C, a `cancel` line on stdin
+(request on stdin, or `--stdin-control`), or the end of stdin with
+`--cancel-on-stdin-eof`. Stopping is the normal end: the server unbinds
+and the command ends with a `result` (exit 0). A cancellation while
+analysing still ends with `cancelled` (exit 130).
+
+Progress phases: `analyze` (as `usb export`), `library` (building the
+served library). Events:
+
+| Event | `data` |
+| --- | --- |
+| `track.skipped`, `track.warning` | As `usb export` |
+| `link.warning` | `reason` (`foldersExposed`), `message` |
+| `link.started` | `interface` (`name`, `address`, `netmask`), `ports` (`announce`, `status`, `query`, `database`, `portmap`), `tracks`, `playlists`. The server is bound; nothing is announced until a player or mixer is heard |
+| `link.state` | `state`: `waiting` (for a player), `joining`, `up` (with `number`, our device number), `down` (with `problem`; the command then ends with `link_down`) |
+| `player.found` | `number`, `name` (model), `address`, `kind` (`player`, `mixer`, `allInOne`, `rekordbox`, `other:N`) |
+| `player.lost` | `number` |
+| `player.mounted` | `address`: a player mounted the library (it can now load tracks) |
+| `player.loaded` | `number`, `trackId`, `index`, `ref`: a player loaded one of our tracks |
+| `link.unsupportedCommand` | `transaction`, `kind` (`0x....`), `player`: a database request rbl-link does not answer |
+| `link.stopped` | `{}` |
+
+**Result** (`schema/result.link-serve.json`): `interface`, `served`,
+`skipped`, `playlists`, `playersSeen` (device numbers), `uptimeMs`, `items`
+(per requested track: `index`, `ref`, `title`, `status` `served`/`skipped`,
+`trackId`, `analysis` (as `usb export`), `gridOverride`, `artwork`,
+`warnings`).
+
+Not (yet) supported: live updates of the library while serving, and
+converting formats a player cannot read (FLAC/ALAC on older players) — the
+file is served as it is.
+
+Capabilities: `link.serve`, `link.serve.interface`, `link.serve.analysis`,
+`link.serve.cues`, `link.serve.artwork`, `link.serve.stdinCancel`,
+`link.serve.stdinEofCancel`.
+
 ## `usb inspect`
 
 `usb inspect ROOT [--summary] [--cues]` reads both databases (never writes)
@@ -490,7 +586,8 @@ Capabilities are stable strings (`usb.export`, `usb.export.cues`,
 rather than comparing versions. Added in 0.1.1: `usb.export.conflictReasons`
 (`details.reason` on `conflict` errors), `usb.export.stdinEofCancel`
 (`--cancel-on-stdin-eof`) and `usb.export.keepDeviceChanges`
-(`options.onDeviceChanges`). Added in protocol 2: `usb.export.keptAndFailedItems`.
+(`options.onDeviceChanges`). Added in protocol 2: `usb.export.keptAndFailedItems`,
+and the `link.serve*` capabilities with the `link serve` command.
 
 ## Versioning policy
 
