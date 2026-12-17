@@ -811,8 +811,9 @@ fn build_tracks(
                 isrc: track.isrc.clone().unwrap_or_default(),
                 // Requests carry no library ContentLink: 0 is "unknown".
                 content_link: 0,
-                // The format code follows the output file's extension, as
-                // it did before rbxport recorded it separately.
+                // Not known from the request: rbxport derives the code from
+                // the output extension and probes `.m4a` sources itself, so
+                // ALAC in M4A is written as type 6 (and `.aac` as type 2).
                 audio_file_type: None,
             },
             cues,
@@ -1003,7 +1004,8 @@ fn progress_position(p: &rbl_export::ExportProgress) -> (&'static str, usize, us
     } else {
         (p.done, p.total)
     };
-    let current = if matches!(p.stage, "checking" | "copying" | "converting") {
+    // Per-track stages count tracks; whole-export ones report their total.
+    let current = if matches!(p.stage, "checking" | "planning" | "copying" | "converting") {
         track
     } else {
         total
@@ -1060,8 +1062,8 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
     let preferred_root = match options.root {
         RootPreference::Standard => Some(rbl_export::ExportRoot::Standard),
         RootPreference::Hidden => Some(rbl_export::ExportRoot::Hidden),
-        RootPreference::Auto => device::volume_at(&destination)
-            .and_then(|v| rbl_export::ExportRoot::for_file_system(&v.file_system)),
+        RootPreference::Auto => device::file_system_at(&destination)
+            .and_then(|fs| rbl_export::ExportRoot::for_file_system(&fs)),
     };
     let root_name =
         rbl_export::export_root_name_with(&destination, preferred_root).map_err(CliError::from)?;
@@ -1739,11 +1741,14 @@ struct ConflictContext<'a> {
 /// An rbl-export error, with the request tracks a conflict concerns added
 /// to its `details` when rbx-cli can tell which they are.
 fn conflict_error(error: rbl_export::ExportError, ctx: &ConflictContext<'_>) -> CliError {
-    use crate::conflict::{ConflictReason as R, ConflictTrack};
-    let rbl_export::ExportError::Conflict(message) = &error else {
-        return CliError::from(error);
+    use crate::conflict::{ConflictDetails, ConflictReason as R, ConflictTrack};
+    let mut details = match &error {
+        rbl_export::ExportError::Conflict(message) => crate::conflict::classify(message),
+        // rbl-export reads the device's `exportLibrary.db` before it writes
+        // anything: an unreadable one refuses the sync like a conflict.
+        rbl_export::ExportError::OneLibraryRead(_) => ConflictDetails::unreadable_one_library(),
+        _ => return CliError::from(error),
     };
-    let mut details = crate::conflict::classify(message);
     let entry = |index: usize| {
         let track = &ctx.request.tracks[index];
         manifest_entry(ctx.manifest, &track_key(track, &ctx.prepared[index].source))
@@ -1764,7 +1769,10 @@ fn conflict_error(error: rbl_export::ExportError, ctx: &ConflictContext<'_>) -> 
         })
     };
     details.tracks = match details.reason {
-        R::TrackChangedOnDevice | R::DeviceCuesOnRemovedTrack => by_name(&details.name),
+        R::TrackChangedOnDevice
+        | R::DeviceCuesOnRemovedTrack
+        | R::FileTooLargeForFat32
+        | R::DeviceAnalysisUnusable => by_name(&details.name),
         _ => Vec::new(),
     };
     let text = error.to_string();
@@ -1956,7 +1964,7 @@ mod tests {
         assert_eq!(report("verifying", 0, 0, 0, 0), ("verify", 0, 0, 0));
         assert_eq!(report("publishing", 0, 0, 0, 0), ("publish", 0, 0, 0));
         assert_eq!(report("finalizing", 0, 0, 0, 0), ("publish", 0, 0, 0));
-        assert_eq!(report("planning", 1, 5, 0, 0), ("export", 1, 5, 5));
+        assert_eq!(report("planning", 1, 5, 0, 0), ("export", 1, 1, 5));
     }
 
     #[test]

@@ -122,8 +122,8 @@ and result shapes, events, error codes, cue and grid semantics, versioning
 ## Caching and performance
 
 - **Analysis cache.** Generated analysis is cached by source content
-  (path, size, mtime and a sampled hash), settings and the pinned rbxport
-  revision, in `<platform cache dir>/rbx-cli/analysis` (`--cache-dir`,
+  (path, size, mtime and a sampled hash), settings and the analysis
+  revision (bumped only when rbxport's analysis output changes), in `<platform cache dir>/rbx-cli/analysis` (`--cache-dir`,
   `--no-cache`). Unchanged audio is never decoded twice; cues and caller
   grids are applied on top at export time and never invalidate it. On a
   cache miss, analysis an earlier export left on the stick is reused.

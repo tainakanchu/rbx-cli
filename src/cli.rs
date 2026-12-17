@@ -145,7 +145,9 @@ pub struct LinkServeCli {
 
 #[derive(Debug, Subcommand)]
 pub enum DevicesCommand {
-    /// List mounted volumes and the library each holds.
+    /// List external USB/SD volumes (as the OS confirms them) and the
+    /// library each holds. Internal, network and WSL drives are not listed;
+    /// `usb export --to` still works for them.
     List,
     /// Eject a listed volume (never forced).
     Eject {

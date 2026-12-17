@@ -3,9 +3,10 @@
 //! from, so unchanged audio is never decoded and analysed twice.
 //!
 //! Key: canonical source path, size, modification time (ns), a SHA-256 of
-//! the first, middle and last 64 KiB, the pinned rbxport revision, the
+//! the first, middle and last 64 KiB, [`ANALYSIS_REVISION`], the
 //! analysis settings that change the output, and this cache's format
-//! version. Value: the three files exactly as generated (empty cue lists,
+//! version. The same key marks analysis an export left on a device, so
+//! both survive an rbxport bump that does not change analysis output. Value: the three files exactly as generated (empty cue lists,
 //! the analysed grid) plus the analysis facts (BPM, key, length).
 //!
 //! Layout: `<dir>/v1/<2 hex>/<64 hex>/{meta.json,ANLZ0000.DAT,.EXT,.2EX}`.
@@ -21,6 +22,20 @@ use sha2::{Digest, Sha256};
 use crate::analyze::{AnalysisMeta, Generated};
 
 const FORMAT: &str = "v1";
+
+/// Which analysis output the cache (and the analysis rbx-cli left on
+/// devices) holds: the rbxport release whose `rbl-analysis` / `rbl-anlz`
+/// encoding / `rbl-audio` decoding last changed what is generated, or a
+/// suffixed value when rbx-cli's own pipeline changed it. rbxport exposes
+/// no such version, so this is bumped by hand: when moving to a new
+/// rbxport, read `git log OLD..NEW -- crates/rbl-analysis crates/rbl-anlz/src
+/// crates/rbl-audio/src` and change this only if the output changed.
+/// Changing it re-analyses every track once; leaving it keeps the cache.
+///
+/// rbxport 1.13.0 changed it (beat phase and kick-band downbeat choice,
+/// detail waveform columns at 150 per second for any sample rate, AAC m4a
+/// start/end timing).
+pub const ANALYSIS_REVISION: &str = "rbxport-1.13.0";
 const SAMPLE: u64 = 64 * 1024;
 
 /// What a source file is, cheaply: enough to tell "unchanged" without
@@ -81,7 +96,7 @@ pub fn key(stamp: &SourceStamp, settings_fingerprint: &str) -> String {
     let mut hash = Sha256::new();
     for part in [
         FORMAT.as_bytes(),
-        crate::version::RBXPORT_REV.as_bytes(),
+        ANALYSIS_REVISION.as_bytes(),
         settings_fingerprint.as_bytes(),
         stamp.canonical.to_string_lossy().as_bytes(),
     ] {

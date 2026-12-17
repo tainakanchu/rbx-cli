@@ -73,6 +73,9 @@ pub enum ConflictReason {
     /// cannot be read safely. Restore them or re-analyze the track in
     /// rekordbox; nothing was changed.
     DeviceAnalysisUnusable,
+    /// The device holds an interrupted export that has to be recovered
+    /// first (a sync recovers it).
+    RecoveryRequired,
     /// Anything not recognised above.
     Other,
 }
@@ -116,8 +119,9 @@ pub struct ConflictDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_track_id: Option<u32>,
     /// Request tracks concerned, when rbx-cli can tell (`usb export` only):
-    /// for `device_cues_on_removed_track` and `track_changed_on_device`, the
-    /// listed tracks with the title rbxport named.
+    /// for `device_cues_on_removed_track`, `track_changed_on_device`,
+    /// `file_too_large_for_fat32` and `device_analysis_unusable`, the listed
+    /// tracks with the title rbxport named.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<ConflictTrack>,
 }
@@ -176,7 +180,18 @@ pub fn classify(message: &str) -> ConflictDetails {
     let quoted = |open: &str, close: &str| between(message, open, close).map(str::to_owned);
     let has = |needle: &str| message.contains(needle);
 
-    if has("FAT32 stick holds no file of") {
+    // Wraps the reason the stick could not be read; checked first so that
+    // reason's own words do not classify it.
+    if message.starts_with("This USB's library could not be checked for My Tag names") {
+        details.reason = R::UnreadableLibrary;
+        details.database = if has("exportLibrary.db") {
+            Some(Database::OneLibrary)
+        } else if has("export.pdb") || has("exportExt.pdb") {
+            Some(Database::DeviceLibrary)
+        } else {
+            None
+        };
+    } else if has("FAT32 stick holds no file of") {
         details.reason = R::FileTooLargeForFat32;
         details.name = message
             .strip_prefix('\'')
@@ -192,6 +207,15 @@ pub fn classify(message: &str) -> ConflictDetails {
         && has("Restore its analysis files or re-analyze the track")
     {
         details.reason = R::DeviceAnalysisUnusable;
+        details.name = message.strip_prefix("USB track '").and_then(|rest| {
+            rest.split_once("' has analysis files")
+                .or_else(|| rest.split_once("' is missing its analysis"))
+                .map(|(title, _)| title.to_owned())
+        });
+    } else if has("an interrupted export that must be recovered before")
+        || message.starts_with("This USB requires recovery before")
+    {
+        details.reason = R::RecoveryRequired;
     } else if has("has cue points added or changed on a player, and this sync would take it off") {
         details.reason = R::DeviceCuesOnRemovedTrack;
         details.name = message
@@ -235,6 +259,13 @@ pub fn classify(message: &str) -> ConflictDetails {
         || message.starts_with("The USB's two libraries")
     {
         details.reason = R::LibrariesDisagree;
+        details.device_track_id = ["Device Library track ", "for track ID "]
+            .iter()
+            .find_map(|marker| message.split_once(marker))
+            .and_then(|(_, rest)| {
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse().ok()
+            });
     } else if has("Both PIONEER and .PIONEER") {
         details.reason = R::BothRoots;
     } else if message.starts_with("Cannot read Device Library")
@@ -260,8 +291,6 @@ pub fn classify(message: &str) -> ConflictDetails {
         || has("generation did not verify")
     {
         details.reason = R::StagedVerificationFailed;
-    } else if message.starts_with("This USB's library could not be checked for My Tag names") {
-        details.reason = R::UnreadableLibrary;
     } else if message.starts_with("Invalid device-relative path") || has("points outside the USB") {
         details.reason = R::InvalidDevicePath;
     } else if let Some(id) =
@@ -315,8 +344,10 @@ mod tests {
         Option<u32>,
     );
 
-    /// Every `ExportError::Conflict` text rbl-export produces at the pinned
-    /// revision, as it formats it, with what it must classify as.
+    /// rbl-export's `ExportError::Conflict` texts at the pinned revision,
+    /// formatted as it formats them (placeholders filled with sample
+    /// values), with what each must classify as. A few older texts stay
+    /// as regression cases; texts not matched classify as `other`.
     #[test]
     fn rbl_export_messages_are_classified() {
         let cases: &[Case] = &[
@@ -362,22 +393,32 @@ mod tests {
             ("The playlist name 'Very long…' is longer than export.pdb can hold (900 bytes; at most 800). Shorten it and sync again; the USB was left as it was.", R::TextTooLong, Some(D::DeviceLibrary), None, None),
             ("Color 3's name is longer than export.pdb can hold (90 bytes; at most 80). Shorten it and sync again; no database was published.", R::TextTooLong, Some(D::DeviceLibrary), None, None),
             ("The My Tag 'Long…' has a name too long for exportExt.pdb (300 UTF-16 units; at most 216 for plain ASCII, 108 otherwise). Shorten it in rekordbox or RBXport and sync again; this sync changed nothing on the USB.", R::TextTooLong, Some(D::DeviceLibrary), None, None),
-            ("USB track 'Kept' has analysis files that could not be read safely. Restore its analysis files or re-analyze the track in rekordbox before retrying. The USB was left unchanged.", R::DeviceAnalysisUnusable, None, None, None),
-            ("The USB's two libraries, export.pdb and exportLibrary.db, differ on track 'X', so this first sync stopped before changing anything. Include that track in this sync if it is in your library, or delete it from the USB in rekordbox, then sync again.", R::LibrariesDisagree, None, None, None),
-            ("The USB's two libraries cannot uniquely identify Device Library track 4. Reconcile the two device libraries in rekordbox before syncing again.", R::LibrariesDisagree, None, None, None),
-            ("The USB's two libraries record conflicting master IDs for the same audio path (Device Library track 4). Reconcile the two device libraries in rekordbox before syncing again.", R::LibrariesDisagree, None, None, None),
+            ("USB track 'Kept' has analysis files that could not be read safely. Restore its analysis files or re-analyze the track in rekordbox before retrying. The USB was left unchanged.", R::DeviceAnalysisUnusable, None, Some("Kept"), None),
+            ("USB track 'Kept' is missing its analysis DAT but still has companion files. Restore its analysis files or re-analyze the track in rekordbox before retrying. The USB was left unchanged.", R::DeviceAnalysisUnusable, None, Some("Kept"), None),
+            ("The device has an interrupted export that must be recovered before its cues can be read.", R::RecoveryRequired, None, None, None),
+            ("The device has an interrupted export that must be recovered before its colour names can be read.", R::RecoveryRequired, None, None, None),
+            ("This USB requires recovery before its space can be estimated. Sync it to recover.", R::RecoveryRequired, None, None, None),
+            ("The USB's two libraries, export.pdb and exportLibrary.db, differ on the file path of track 'X', so this first sync stopped before changing anything. Include that track in this sync if it is in your library, or delete it from the USB in rekordbox, then sync again.", R::LibrariesDisagree, None, None, None),
+            ("The USB's two libraries, export.pdb and exportLibrary.db, point to different audio paths for track ID 12, so this first sync stopped before changing anything. Reconcile the two device libraries in rekordbox before syncing again.", R::LibrariesDisagree, None, None, Some(12)),
+            ("The USB's two libraries cannot uniquely identify Device Library track 4. Reconcile the two device libraries in rekordbox before syncing again.", R::LibrariesDisagree, None, None, Some(4)),
+            ("The USB's two libraries record conflicting master IDs for the same audio path (Device Library track 4). Reconcile the two device libraries in rekordbox before syncing again.", R::LibrariesDisagree, None, None, Some(4)),
             ("The Device Library's color settings are malformed or unsupported; its settings were left unchanged.", R::UnreadableLibrary, Some(D::DeviceLibrary), None, None),
             ("The Device Library's category, sort or column settings are malformed or unsupported; its settings were left unchanged.", R::UnreadableLibrary, Some(D::DeviceLibrary), None, None),
             ("The device's OneLibrary catalog is incomplete: the property table in PIONEER/rekordbox/exportLibrary.db has no row, so its schema version cannot be read.", R::UnreadableLibrary, Some(D::OneLibrary), None, None),
             ("could not read exportLibrary.db: file is not a database", R::UnreadableLibrary, Some(D::OneLibrary), None, None),
-            ("This USB's library could not be checked for My Tag names that fit before anything was changed (bad page). Nothing on the USB was changed.", R::UnreadableLibrary, None, None, None),
-            ("Unsupported OneLibrary schema: dbVersion is \"9\" (expected \"8\"); the device was left unchanged. RBXport only rewrites a catalog whose version and every table and column it knows.", R::UnsupportedOnelibrary, Some(D::OneLibrary), None, None),
+            ("This USB's library could not be checked for My Tag names that fit before anything was changed (Cannot read Device Library: bad page). Nothing on the USB was changed.", R::UnreadableLibrary, None, None, None),
+            ("This USB's library could not be checked for My Tag names that fit before anything was changed (could not read exportLibrary.db: file is not a database). Nothing on the USB was changed; its interrupted sync was not settled.", R::UnreadableLibrary, Some(D::OneLibrary), None, None),
+            ("Unsupported OneLibrary schema: dbVersion is \"20000\" (expected \"10000\"); the device was left unchanged. RBXport only rewrites a catalog whose version and every table and column it knows.", R::UnsupportedOnelibrary, Some(D::OneLibrary), None, None),
             ("A USB catalog contains duplicate track IDs. Reconcile the device in rekordbox before syncing.", R::InconsistentDeviceLibrary, None, None, None),
             ("A USB playlist or history refers to a missing track in its catalog. Reconcile the device in rekordbox before syncing.", R::InconsistentDeviceLibrary, None, None, None),
             ("USB track IDs exceed the database range.", R::InconsistentDeviceLibrary, None, None, None),
             ("USB history IDs exceed the database range.", R::InconsistentDeviceLibrary, None, None, None),
             ("Two exported audio paths point to the same file. The device was left unchanged.", R::InconsistentRequest, None, None, None),
             ("This USB belongs to a different or older unverified master library.", R::Ownership, None, None, None),
+            ("No free name for converted audio", R::Other, None, None, None),
+            ("No free name for ordinary audio", R::Other, None, None, None),
+            ("Missing relocation copy receipt", R::Other, None, None, None),
+            ("'Track' (/music/track.m4a): Source changed during inspection", R::Other, None, None, None),
             ("Missing OneLibrary output", R::Other, None, None, None),
             ("Analysis directory space exhausted", R::Other, None, None, None),
             ("something new", R::Other, None, None, None),

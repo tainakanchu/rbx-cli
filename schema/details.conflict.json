@@ -35,7 +35,7 @@
       "$ref": "#/$defs/ConflictReason"
     },
     "tracks": {
-      "description": "Request tracks concerned, when rbx-cli can tell (`usb export` only):\nfor `device_cues_on_removed_track` and `track_changed_on_device`, the\nlisted tracks with the title rbxport named.",
+      "description": "Request tracks concerned, when rbx-cli can tell (`usb export` only):\nfor `device_cues_on_removed_track`, `track_changed_on_device`,\n`file_too_large_for_fat32` and `device_analysis_unusable`, the listed\ntracks with the title rbxport named.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/ConflictTrack"
@@ -159,6 +159,11 @@
           "description": "A track already on the device has analysis files that are missing or\ncannot be read safely. Restore them or re-analyze the track in\nrekordbox; nothing was changed.",
           "type": "string",
           "const": "device_analysis_unusable"
+        },
+        {
+          "description": "The device holds an interrupted export that has to be recovered\nfirst (a sync recovers it).",
+          "type": "string",
+          "const": "recovery_required"
         },
         {
           "description": "Anything not recognised above.",

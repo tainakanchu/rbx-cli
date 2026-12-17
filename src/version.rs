@@ -122,11 +122,15 @@ mod tests {
     /// crates to, and rbx-cli's major.minor is rbxport's.
     #[test]
     fn the_rbxport_version_matches_the_lock_and_the_crate() {
+        // Line by line, so a CRLF checkout reads the same.
         let lock = include_str!("../Cargo.lock");
         let locked = lock
             .split("[[package]]")
-            .find(|p| p.contains("name = \"rbl-core\"\n"))
-            .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = \"")))
+            .find(|p| p.lines().any(|l| l.trim_end() == "name = \"rbl-core\""))
+            .and_then(|p| {
+                p.lines()
+                    .find_map(|l| l.trim_end().strip_prefix("version = \""))
+            })
             .and_then(|v| v.strip_suffix('"'))
             .expect("rbl-core in Cargo.lock");
         assert_eq!(locked, RBXPORT_VERSION);
