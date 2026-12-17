@@ -219,9 +219,10 @@ pub struct Timings {
     pub export_setup_ms: Option<u64>,
     /// Within `exportMs`: time spent in each rbl-export stage, by the
     /// stage's own name (`checking`, `planning`, `copying`, `converting`,
-    /// `database`, `verifying`, `publishing`, `recovering`). A stage lasts
-    /// until the next one starts; `publishing` includes the read-back of
-    /// the published databases. Absent for `--dry-run`.
+    /// `database`, `verifying`, `publishing`, `finalizing`, `recovering`).
+    /// A stage lasts until the next one starts; `finalizing` is rbl-export's
+    /// read-back of the published databases and its sync receipt. Absent
+    /// for `--dry-run`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_stages: Option<BTreeMap<String, u64>>,
 }
@@ -545,7 +546,15 @@ fn device_analysis(
 ) -> Option<(IndexedAnalysis, Vec<AnalysisFile>)> {
     let entry = manifest_entry(ctx.manifest, key)?;
     let indexed = ctx.index.tracks.get(key)?;
-    let usable = indexed.cache_key == cache_key
+    // The files on the device are what rbl-export rendered from the
+    // analysis (cue lists, waveform fields, seek index); another transform
+    // version renders differently, so they are not this analysis any more.
+    let same_transform = ctx
+        .manifest
+        .and_then(|m| m.generation.as_ref())
+        .is_some_and(|g| g.transform_version == rbl_export::incremental::TRANSFORM_VERSION);
+    let usable = same_transform
+        && indexed.cache_key == cache_key
         && entry.size == stamp.size
         && entry.modified == stamp.modified_ns
         && !entry.anlz_dir.is_empty()
@@ -810,6 +819,10 @@ fn build_tracks(
                 isrc: track.isrc.clone().unwrap_or_default(),
                 // Requests carry no library ContentLink: 0 is "unknown".
                 content_link: 0,
+                // Not known from the request: rbxport derives the code from
+                // the output extension and probes `.m4a` sources itself, so
+                // ALAC in M4A is written as type 6 (and `.aac` as type 2).
+                audio_file_type: None,
             },
             cues,
             device: None,
@@ -980,7 +993,9 @@ fn stage_phase(stage: &str) -> &'static str {
         "copying" | "converting" => "copy",
         "database" => "database",
         "verifying" => "verify",
-        "publishing" => "publish",
+        // `finalizing` (rbxport 1.13): the read-back of the published
+        // databases and the sync receipt, part of publishing before.
+        "publishing" | "finalizing" => "publish",
         _ => "export",
     }
 }
@@ -997,7 +1012,8 @@ fn progress_position(p: &rbl_export::ExportProgress) -> (&'static str, usize, us
     } else {
         (p.done, p.total)
     };
-    let current = if matches!(p.stage, "checking" | "copying" | "converting") {
+    // Per-track stages count tracks; whole-export ones report their total.
+    let current = if matches!(p.stage, "checking" | "planning" | "copying" | "converting") {
         track
     } else {
         total
@@ -1054,8 +1070,8 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
     let preferred_root = match options.root {
         RootPreference::Standard => Some(rbl_export::ExportRoot::Standard),
         RootPreference::Hidden => Some(rbl_export::ExportRoot::Hidden),
-        RootPreference::Auto => device::volume_at(&destination)
-            .and_then(|v| rbl_export::ExportRoot::for_file_system(&v.file_system)),
+        RootPreference::Auto => device::file_system_at(&destination)
+            .and_then(|fs| rbl_export::ExportRoot::for_file_system(&fs)),
     };
     let root_name =
         rbl_export::export_root_name_with(&destination, preferred_root).map_err(CliError::from)?;
@@ -1285,6 +1301,8 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
             device_id: 0,
             device_only: false,
             id: p.id,
+            // Requests carry playlists, not History sessions.
+            history_id: 0,
             name: p.name.clone(),
             parent_id: p.parent_id,
             folder: p.folder,
@@ -1339,6 +1357,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
                 prepared: &prepared,
                 titles: &tracks,
                 manifest: manifest.as_ref(),
+                staged: clock.reached(STAGED_STAGES),
             },
         )
     })?;
@@ -1576,6 +1595,13 @@ impl StageClock {
         }
     }
 
+    /// Whether any of `stages` was reported.
+    fn reached(&self, stages: &[&str]) -> bool {
+        stages
+            .iter()
+            .any(|s| self.stages.contains_key(s) || self.current.is_some_and(|(c, _)| c == *s))
+    }
+
     fn observe(&mut self, stage: &'static str) {
         self.observe_at(stage, Instant::now());
     }
@@ -1726,16 +1752,28 @@ struct ConflictContext<'a> {
     /// The tracks handed to rbl-export (request tracks first).
     titles: &'a [rbl_export::SourceTrack],
     manifest: Option<&'a rbl_export::Manifest>,
+    /// rbl-export had started building the new generation in its staging
+    /// area, so what it read last was that, not the device's library.
+    staged: bool,
 }
+
+/// rbl-export's stages from building the staged generation on: reads from
+/// then on are of the staged databases.
+const STAGED_STAGES: &[&str] = &["database", "verifying", "publishing", "finalizing"];
 
 /// An rbl-export error, with the request tracks a conflict concerns added
 /// to its `details` when rbx-cli can tell which they are.
 fn conflict_error(error: rbl_export::ExportError, ctx: &ConflictContext<'_>) -> CliError {
-    use crate::conflict::{ConflictReason as R, ConflictTrack};
-    let rbl_export::ExportError::Conflict(message) = &error else {
-        return CliError::from(error);
+    use crate::conflict::{ConflictDetails, ConflictReason as R, ConflictTrack};
+    let mut details = match &error {
+        rbl_export::ExportError::Conflict(message) => crate::conflict::classify(message),
+        // Before staging: the device's own `exportLibrary.db` cannot be
+        // read, and the sync is refused before anything is written. Once
+        // staging: the staged one did not read back, and the device was
+        // left as it was.
+        rbl_export::ExportError::OneLibraryRead(_) => ConflictDetails::one_library_read(ctx.staged),
+        _ => return CliError::from(error),
     };
-    let mut details = crate::conflict::classify(message);
     let entry = |index: usize| {
         let track = &ctx.request.tracks[index];
         manifest_entry(ctx.manifest, &track_key(track, &ctx.prepared[index].source))
@@ -1756,7 +1794,10 @@ fn conflict_error(error: rbl_export::ExportError, ctx: &ConflictContext<'_>) -> 
         })
     };
     details.tracks = match details.reason {
-        R::TrackChangedOnDevice | R::DeviceCuesOnRemovedTrack => by_name(&details.name),
+        R::TrackChangedOnDevice
+        | R::DeviceCuesOnRemovedTrack
+        | R::FileTooLargeForFat32
+        | R::DeviceAnalysisUnusable => by_name(&details.name),
         _ => Vec::new(),
     };
     let text = error.to_string();
@@ -1947,7 +1988,21 @@ mod tests {
         assert_eq!(report("database", 0, 0, 0, 0), ("database", 0, 0, 0));
         assert_eq!(report("verifying", 0, 0, 0, 0), ("verify", 0, 0, 0));
         assert_eq!(report("publishing", 0, 0, 0, 0), ("publish", 0, 0, 0));
-        assert_eq!(report("planning", 1, 5, 0, 0), ("export", 1, 5, 5));
+        assert_eq!(report("finalizing", 0, 0, 0, 0), ("publish", 0, 0, 0));
+        assert_eq!(report("planning", 1, 5, 0, 0), ("export", 1, 1, 5));
+    }
+
+    #[test]
+    fn stage_clock_knows_when_staging_began() {
+        let start = Instant::now();
+        let mut clock = StageClock::new(start);
+        clock.observe_at("checking", start);
+        clock.observe_at("copying", start + Duration::from_millis(1));
+        assert!(!clock.reached(STAGED_STAGES));
+        clock.observe_at("database", start + Duration::from_millis(2));
+        assert!(clock.reached(STAGED_STAGES));
+        clock.observe_at("verifying", start + Duration::from_millis(3));
+        assert!(clock.reached(STAGED_STAGES));
     }
 
     #[test]

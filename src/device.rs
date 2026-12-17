@@ -134,12 +134,15 @@ fn filesystem_free_bytes(path: &Path) -> Option<u64> {
         .map(|stats| stats.available_space())
 }
 
-/// The listed volume mounted exactly at `destination`.
-pub fn volume_at(destination: &Path) -> Option<rbl_devices::Device> {
+/// The file system of the volume mounted exactly at `destination`, as the
+/// OS names it. Any mounted volume counts, not only the external ones
+/// `devices list` offers.
+pub fn file_system_at(destination: &Path) -> Option<String> {
     let paths = spellings(destination);
-    rbl_devices::list()
+    rbl_devices::survey::system_disks()
         .into_iter()
         .find(|d| paths.contains(&d.mount_point))
+        .map(|d| d.file_system)
 }
 
 #[cfg(test)]

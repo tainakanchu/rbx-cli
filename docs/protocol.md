@@ -31,7 +31,7 @@ rbx-cli [--json] [--quiet] [--log-level LEVEL] <command> [args]
 | `link serve [--input FILE\|-] [--interface NAME\|IP] [--cache-dir DIR \| --no-cache] [--jobs N] [--stdin-control] [--cancel-on-stdin-eof]` | Serve tracks and playlists to players on the DJ Link network (LINK Export) until stopped | `result.link-serve.json` |
 | `usb inspect ROOT [--summary] [--cues]` | What an export holds | `result.usb-inspect.json` |
 | `usb verify ROOT` | Read an export back and check it | `result.usb-verify.json` |
-| `devices list` | Mounted volumes and their libraries | `result.devices-list.json` |
+| `devices list` | External USB/SD volumes and their libraries | `result.devices-list.json` |
 | `devices eject MOUNT_POINT` | Eject a listed volume (never forced) | `result.devices-eject.json` |
 | `version` | CLI version, pinned rbxport revision, protocol, capabilities | `result.version.json` |
 
@@ -69,10 +69,10 @@ optional `item` (`index` into the request's `tracks`, `ref`, `title`).
 | `analyze` | tracks done / tracks | Tags, analysis (cache, device, or generated) and artwork, in parallel; one line per finished track |
 | `check` | track index / tracks | rbl-export checks each track (unchanged?) |
 | `copy` | track index / tracks | rbl-export copies (or converts) a track's audio |
-| `export` | varies | Other rbl-export steps: recovering an interrupted publication, planning (hashing sources whose stamps changed) |
+| `export` | varies | Other rbl-export steps: recovering an interrupted publication (`0/0`), planning (hashing sources whose stamps changed; track index / tracks) |
 | `database` | tracks / tracks | Building `export.pdb` and `exportLibrary.db` |
 | `verify` | — | Staged verification inside rbl-export; then `0/1` and `1/1` once the published databases are known to read back (see [Result](#result-data)) |
-| `publish` | tracks / tracks | Atomic publication of the staged generation |
+| `publish` | tracks / tracks | Atomic publication of the staged generation, and rbl-export's read-back of it (its `publishing` and `finalizing` stages) |
 
 Progress lines are throttled: a line identical to the previous one (same
 `phase`, `current`, `total` and `item`) is written at most every 100 ms —
@@ -117,7 +117,7 @@ optional `details`.
 | --- | --- |
 | `usage` | Bad command-line arguments (`details.usage` holds clap's text) |
 | `invalid_request` | The request is malformed or inconsistent (message names the field) |
-| `unsupported` | The request's `protocol` is newer than this CLI's |
+| `unsupported` | The request's `protocol` is newer than this CLI's, or rbxport cannot read a source as audio |
 | `not_found` | A path or device does not exist |
 | `conflict` | The device's library conflicts with the request; nothing was changed. `details.reason` says why (see [Conflict reasons](#usb.export.conflictReasons)) |
 | `device_gone` | The device disappeared while being written |
@@ -128,7 +128,7 @@ optional `details`.
 | `io` | Other I/O errors |
 | `port_unavailable` | `link serve`: a LINK port could not be bound (usually rekordbox, or another LINK application, holds it; the message names the port) |
 | `link_down` | `link serve`: the link went down (the interface lost its address, or no device number could be had) |
-| `internal` | Anything else (including `exportLibrary.db` failures) |
+| `internal` | Anything else, including failures writing `exportLibrary.db`, and an `exportLibrary.db` that `usb inspect`, `usb verify` or rbx-cli's own read-back after an export cannot read. Within `usb export`'s rbl-export step it is a `conflict` instead: `unreadable_library` when the device's existing library cannot be read (nothing was written), `staged_verification_failed` when the new generation did not read back (the device was left as it was, or its previous library restored), `recovery_required` when restoring failed too |
 
 ### Conflict reasons
 
@@ -155,15 +155,19 @@ A `conflict` error's `details` (schema `details.conflict.json`; capability
 | `history_references_track` | A track being removed is still in the device's history | — |
 | `ownership` | The device belongs to a different (or older, unverified) library | — |
 | `identities_changed` | rekordbox changed the device's track identities | — |
-| `libraries_disagree` | The device's two existing libraries disagree | — |
+| `libraries_disagree` | The device's two existing libraries (`export.pdb`, `exportLibrary.db`) disagree, or cannot tell a track apart (`deviceTrackId` when named) | — |
 | `both_roots` | Both `PIONEER` and `.PIONEER` hold a library | — |
-| `unreadable_library` | A device database cannot be read or fails its integrity check (`database`) | — |
+| `unreadable_library` | The device's existing database (or its settings) cannot be read, is incomplete or fails its integrity check (`database`); nothing was written | — |
 | `unsupported_onelibrary` | `exportLibrary.db` has a schema version rbxport does not support | — |
 | `device_changed_during_sync` | Another program changed the device while the export was staging | — |
-| `staged_verification_failed` | The staged generation did not verify before publication | — |
+| `staged_verification_failed` | The new generation did not verify or read back (`database` when rbxport named one): before publication (the device was left as it was), or just after it (the device's previous library was restored) | — |
 | `invalid_device_path` | A device library path is invalid or points outside the device | — |
-| `inconsistent_device_library` | A device playlist or the history references a track or folder the device library lacks (`deviceTrackId` when named) | — |
-| `inconsistent_request` | The tracks/playlists given to rbl-export are inconsistent (duplicate ids or audio paths, a missing parent folder) | — |
+| `inconsistent_device_library` | A device playlist or the history references a track or folder the device library lacks, or its track ids are duplicated or out of range (`deviceTrackId` when named) | — |
+| `inconsistent_request` | The tracks/playlists given to rbl-export are inconsistent (duplicate ids or audio paths, two audio paths that are the same file, a missing parent folder) | — |
+| `text_too_long` | A track's tags, a playlist name, a color name or a My Tag name is longer than the device's databases can hold (`database`: `deviceLibrary`). Shorten it; nothing was written | — |
+| `file_too_large_for_fat32` | A track's audio, or its conversion, is 4 GiB or more and the device is FAT32 (`name` = its title, when named). Format the device as exFAT or leave the track out; nothing was written | Listed tracks with that title |
+| `device_analysis_unusable` | A track already on the device has analysis files that are missing or cannot be read safely (`name` = its title). Restore them or re-analyze it in rekordbox; nothing was changed | Listed tracks with that title |
+| `recovery_required` | The device holds an interrupted export that must be recovered first, or a published generation failed and restoring the previous library failed too; the next sync (or `usb verify`) recovers it | — |
 | `other` | Anything else | — |
 
 rbl-export reports conflicts as text only, so rbx-cli derives `reason`,
@@ -289,7 +293,7 @@ derived from it). A track may be in several playlists or none.
 | `readTags` | true | |
 | `embeddedArtwork` | true | |
 | `convert` | — | Convert audio a CDJ cannot play natively (rbxport's compatibility conversion) to WAV/AIFF/MP3 on the device. Sources are never changed. |
-| `root` | `auto` | Library root on a device that has none yet; `auto` uses `.PIONEER` on HFS+ volumes like rekordbox. An existing library keeps its root; both present is a `conflict`. |
+| `root` | `auto` | Library root on a device that has none yet; `auto` uses `.PIONEER` when the destination is the mount point of an HFS+ volume (any mounted volume, listed by `devices list` or not), like rekordbox. An existing library keeps its root; both present is a `conflict`. |
 | `allowRekordboxRunning` | false | |
 | `reuseDeviceAnalysis` | true | See caching. |
 | `prune` | true | `false` keeps tracks an earlier export wrote that the request no longer lists (outside any playlist; metadata as on the device). Playlists absent from the request are always removed. |
@@ -372,8 +376,11 @@ covered it — that time is in `exportMs`), `totalMs`. Added, optional
   `exportMs`.
 - `exportStages` — part of `exportMs` by rbl-export's own stage name
   (`recovering`, `verifying`, `checking`, `planning`, `copying`,
-  `converting`, `database`, `publishing`): a stage lasts until the next one
-  starts; `publishing` includes the read-back after publication.
+  `converting`, `database`, `publishing`, `finalizing`): a stage lasts until
+  the next one starts. `finalizing` (since rbx-cli 1.13.0 / rbxport 1.13) is
+  rbl-export's read-back of the published databases and its sync receipt;
+  before, that time was part of `publishing`. Stage names are rbxport's and
+  new ones may appear with a new rbxport.
 
 `metrics` (absent for `--dry-run`) are rbl-export's counters for the export
 call: `audioBytesRead`, `analysisBytesRead`, `databaseBytesRead`,
@@ -411,12 +418,14 @@ the device path and adds the cue lists.
 (`~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on
 Windows); `--cache-dir` changes it, `--no-cache` disables it. The key is a
 SHA-256 over: the canonical source path, size, modification time (ns), a
-SHA-256 sample of the file (first, middle and last 64 KiB), the pinned
-rbxport revision, the analysis settings that change the output (BPM range,
+SHA-256 sample of the file (first, middle and last 64 KiB), the analysis
+revision (which rbxport release last changed analysis output; it is not the
+rbxport revision, so a bump that leaves analysis alone keeps the cache and
+the device's analysis), the analysis settings that change the output (BPM range,
 high precision, decode cap) and the cache format version. The value is the
 three files **as generated** — never with caller cues or a caller grid — and
 the analysed tempo, key and length. A changed file, a moved file, other
-settings or another rbxport revision is a miss. Entries are written
+settings or another analysis revision is a miss. Entries are written
 atomically; there is no eviction (delete the directory to reclaim space).
 Derived artwork (80×80 and 240×240 JPEGs) is cached beside it under
 `v1/artwork`.
@@ -425,7 +434,9 @@ Derived artwork (80×80 and 240×240 JPEGs) is cached beside it under
 `reuseDeviceAnalysis`), analysis an earlier rbx-cli export left on the
 device is used when the device's sync manifest says the track's source had
 the same size and modification time, and rbx-cli's record on the device
-(`PIONEER/rbx-cli/analysis.json`) says it was made under the same cache key.
+(`PIONEER/rbx-cli/analysis.json`) says it was made under the same cache key,
+and the sync manifest says rbl-export rendered it with the current transform
+version (another rbxport may render analysis files differently).
 Its cue lists are stripped and it is put into the cache. Analysis that
 carried a caller grid is only reused when the request brings a grid again.
 
@@ -623,13 +634,26 @@ with code `verification_failed` (exit 3) whose `details` is the same object.
 
 `devices list` → `{ "devices": [ { name, mountPoint, totalBytes, freeBytes,
 fileSystem, removable, volumeId, export?: { tracks, playlists, ours, written } } ] }`.
+
+Only volumes the OS confirms as physical external storage are listed (since
+1.13.0, rbxport 1.13): USB and SD/MMC media, and on macOS also Thunderbolt
+and FireWire. Internal drives, network shares (NAS, SMB/NFS) and WSL `drvfs`
+mounts such as `/mnt/c` are not listed, nor ejectable here; `usb export --to
+<path>` still works for them. `export` is absent when the volume holds no
+library, when an interrupted export on it still has to be recovered, and
+also when it cannot be read right now: busy (another process, such as an
+export in progress, holds its lease), access denied, or unreadable.
+
 `devices eject MOUNT_POINT` asks the OS to eject a volume that `devices
 list` shows (never forced; any other path is `not_found`) →
 `{ mountPoint, ejected: true }`.
 
 ## `version`
 
-`{ name, version, protocol, rbxportRev, rbxportRepository, capabilities: [..], target }`.
+`{ name, version, protocol, rbxportRev, rbxportVersion, rbxportRepository, capabilities: [..], target }`.
+`rbxportRev` is the exact rbxport commit the `rbl-*` crates are built from;
+`rbxportVersion` (added in 1.13.0) is the rbxport release that commit is
+tagged as (e.g. `1.13.0`).
 Capabilities are stable strings (`usb.export`, `usb.export.cues`,
 `usb.export.beatGrid.anchors`, `usb.export.analysisCache`, …); test for them
 rather than comparing versions. Added in 0.1.1: `usb.export.conflictReasons`
@@ -642,6 +666,12 @@ and the `link.serve*` capabilities with the `link serve` command; later
 
 ## Versioning policy
 
+- rbx-cli's own version follows rbxport's: rbx-cli X.Y.Z is built on
+  rbxport vX.Y; Z counts rbx-cli's own releases on that base and resets to 0
+  when moving to a new rbxport minor (0.3.0 was followed by 1.13.0, built on
+  rbxport v1.13.0). Compatibility for callers is signalled by `protocol` and
+  the capabilities, not by the version number. The exact upstream commit is
+  `rbxportRev` in `version`.
 - `protocol` (envelope and request/result shapes) is an integer, currently
   **2**, carried on every line and in `version`.
 - **Additive** changes keep the number: new optional request fields, new

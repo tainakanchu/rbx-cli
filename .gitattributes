@@ -1,0 +1,3 @@
+# Check out text as LF everywhere (tests read Cargo.lock and Cargo.toml
+# with include_str!, and the schema check compares files).
+* text=auto eol=lf

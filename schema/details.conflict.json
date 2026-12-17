@@ -35,7 +35,7 @@
       "$ref": "#/$defs/ConflictReason"
     },
     "tracks": {
-      "description": "Request tracks concerned, when rbx-cli can tell (`usb export` only):\nfor `device_cues_on_removed_track` and `track_changed_on_device`, the\nlisted tracks with the title rbxport named.",
+      "description": "Request tracks concerned, when rbx-cli can tell (`usb export` only):\nfor `device_cues_on_removed_track`, `track_changed_on_device`,\n`file_too_large_for_fat32` and `device_analysis_unusable`, the listed\ntracks with the title rbxport named.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/ConflictTrack"
@@ -111,7 +111,7 @@
           "const": "both_roots"
         },
         {
-          "description": "A device database cannot be read or fails its integrity check.",
+          "description": "The device's existing database (or its settings) cannot be read, is\nincomplete or fails its integrity check; nothing was written.",
           "type": "string",
           "const": "unreadable_library"
         },
@@ -126,7 +126,7 @@
           "const": "device_changed_during_sync"
         },
         {
-          "description": "The staged export did not verify before publication.",
+          "description": "The new generation did not verify or read back: before publication\n(the device was left as it was) or just after it (the previous\nlibrary was restored).",
           "type": "string",
           "const": "staged_verification_failed"
         },
@@ -144,6 +144,26 @@
           "description": "The tracks/playlists handed to rbl-export are inconsistent\n(duplicate ids or paths, a missing parent folder).",
           "type": "string",
           "const": "inconsistent_request"
+        },
+        {
+          "description": "A name or text is longer than the device's databases can hold (a\ntrack's tags, a playlist, color or My Tag name). Shorten it and sync\nagain; nothing was written.",
+          "type": "string",
+          "const": "text_too_long"
+        },
+        {
+          "description": "A track's audio (or its conversion) is 4 GiB or more and the device\nis FAT32 (`name` = its title, when rbxport named one). Format the\ndevice as exFAT or leave the track out; nothing was written.",
+          "type": "string",
+          "const": "file_too_large_for_fat32"
+        },
+        {
+          "description": "A track already on the device has analysis files that are missing or\ncannot be read safely. Restore them or re-analyze the track in\nrekordbox; nothing was changed.",
+          "type": "string",
+          "const": "device_analysis_unusable"
+        },
+        {
+          "description": "The device holds an interrupted export that has to be recovered\nfirst, or a published generation failed and restoring the previous\nlibrary failed too. The next sync (or `usb verify`) recovers it.",
+          "type": "string",
+          "const": "recovery_required"
         },
         {
           "description": "Anything not recognised above.",

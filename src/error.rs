@@ -63,12 +63,31 @@ impl From<rbl_export::ExportError> for CliError {
             E::DeviceGone => ErrorCode::DeviceGone,
             E::Conflict(_) => ErrorCode::Conflict,
             E::Empty => ErrorCode::InvalidRequest,
-            E::Io(e) if e.kind() == std::io::ErrorKind::NotFound => ErrorCode::NotFound,
-            E::Io(_) => ErrorCode::Io,
-            E::OneLibrary(_) => ErrorCode::Internal,
+            // A published generation that did not check out, rolled back (or
+            // needing recovery): rbxport reported these as conflicts before
+            // it typed them, and still prints them so. See
+            // `conflict::classify_publication`.
+            E::Publication(_) => ErrorCode::Conflict,
+            // A device's `exportLibrary.db` that cannot be read. `usb export`
+            // turns this into a conflict (see `export::conflict_error`);
+            // elsewhere (`usb inspect`/`verify`, rbx-cli's own read-back
+            // after an export) it stays `internal`, as rbxport's earlier
+            // untyped error was.
+            E::OneLibraryRead(_) | E::OneLibrary(_) => ErrorCode::Internal,
+            E::Io(e) | E::AudioSourceIo(e) | E::TrackSourceIo { source: e, .. }
+                if e.kind() == std::io::ErrorKind::NotFound =>
+            {
+                ErrorCode::NotFound
+            }
+            E::Io(_) | E::AudioSourceIo(_) | E::TrackSourceIo { .. } => ErrorCode::Io,
+            // A source in a format rbxport cannot read as audio.
+            E::AudioProbe(_) => ErrorCode::Unsupported,
         };
         let details = match &error {
             E::Conflict(message) => Some(crate::conflict::classify(message).to_value()),
+            E::Publication(publication) => {
+                Some(crate::conflict::classify_publication(publication).to_value())
+            }
             _ => None,
         };
         Self {

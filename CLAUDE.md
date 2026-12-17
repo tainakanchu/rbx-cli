@@ -39,8 +39,21 @@ RBX_CLI_UPDATE_SCHEMA=1 cargo test schema   # regenerate schema/ after changing 
   features.
 - `--json` stdout carries envelopes only, exactly one terminal
   `result`/`error`, last. Never `println!` elsewhere.
-- Bump the rbxport `rev` for every `rbl-*` crate at once, and
-  `RBXPORT_REV` in `src/version.rs` (a test checks); the toolchain follows
-  rbxport's.
+- Bump the rbxport `rev` for every `rbl-*` crate at once, always to the
+  commit of an upstream release tag, together with `RBXPORT_REV` and
+  `RBXPORT_VERSION` in `src/version.rs` (tests check them against
+  Cargo.toml and Cargo.lock); the toolchain follows rbxport's. Also check
+  `git log OLD..NEW -- crates/rbl-analysis crates/rbl-anlz/src
+  crates/rbl-audio/src` upstream (and rbl-export's ANLZ rendering and
+  waveform normalisation) and bump `ANALYSIS_REVISION` in `src/cache.rs`
+  only if analysis output changed: it keys the analysis cache and
+  device-analysis reuse, so bumping it re-analyses every track once.
+  Device-analysis reuse also requires the stick's rbl-export
+  `TRANSFORM_VERSION` to match (checked in code).
+- Versioning: rbx-cli X.Y.Z is built on rbxport vX.Y; Z counts rbx-cli's
+  own releases on that base and resets to 0 when moving to a new rbxport
+  minor. Compatibility for callers is signalled by `PROTOCOL_VERSION` and
+  capabilities, not by the version number. The exact upstream commit is
+  reported as `rbxportRev`.
 - Do not vendor or copy rbxport source; if an API is missing, say so.
 - Every source file starts with `// SPDX-License-Identifier: GPL-2.0-or-later`.

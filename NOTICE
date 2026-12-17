@@ -30,8 +30,10 @@ among them:
     GPL-3.0, using the "or any later version" option of GPL-2.0-or-later.
   - SQLCipher (BSD-3-Clause) and OpenSSL (Apache-2.0), compiled in through
     rusqlite's bundled-sqlcipher-vendored-openssl feature.
-  - symphonia (MPL-2.0), rubato, realfft, lofty, image and others under
-    permissive licenses (MIT and/or Apache-2.0).
+  - ring (Apache-2.0 AND ISC) and untrusted (ISC), used by rbxport's
+    rbl-db for key derivation.
+  - symphonia (MPL-2.0), rubato, realfft, lofty, image, hex, zeroize and
+    others under permissive licenses (MIT and/or Apache-2.0).
 
 The corresponding source of a release is the tagged revision of
 https://github.com/tainakanchu/rbx-cli together with the exact dependency

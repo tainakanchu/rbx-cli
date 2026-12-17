@@ -29,6 +29,8 @@ jobs:
             os: windows-latest
           # Cross-compiled on x64 (MSVC ships the ARM64 toolset); the binary
           # is smoke-tested on a native Arm runner by `smoke-windows-arm64`.
+          # `ring` (through rbxport's rbl-db) needs clang on PATH for this
+          # target; the windows-latest image ships LLVM.
           - target: aarch64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}

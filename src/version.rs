@@ -8,7 +8,11 @@ use crate::protocol::PROTOCOL_VERSION;
 
 /// The rbxport commit every `rbl-*` dependency is pinned to. Must equal the
 /// `rev` in Cargo.toml (a test checks).
-pub const RBXPORT_REV: &str = "d0ff75b378ec85be891d9f3067ada1e82bad4cae";
+pub const RBXPORT_REV: &str = "e69b807757a543d9ee61ea1779e6a9070057d23f";
+
+/// The rbxport release `RBXPORT_REV` is tagged as (`v` + this). rbx-cli's
+/// own major.minor follows it (tests check both).
+pub const RBXPORT_VERSION: &str = "1.13.0";
 
 /// Feature flags a caller can test for instead of comparing versions.
 /// Only ever added to within one protocol version.
@@ -57,6 +61,8 @@ pub struct VersionInfo {
     pub protocol: u32,
     /// The rbxport commit the `rbl-*` crates are built from.
     pub rbxport_rev: &'static str,
+    /// The rbxport release that commit is tagged as (e.g. `1.13.0`).
+    pub rbxport_version: &'static str,
     pub rbxport_repository: &'static str,
     /// Supported features; see docs/protocol.md.
     pub capabilities: Vec<&'static str>,
@@ -71,6 +77,7 @@ pub fn info() -> VersionInfo {
         version: env!("CARGO_PKG_VERSION"),
         protocol: PROTOCOL_VERSION,
         rbxport_rev: RBXPORT_REV,
+        rbxport_version: RBXPORT_VERSION,
         rbxport_repository: "https://github.com/chrisle/rbxport",
         capabilities: CAPABILITIES.to_vec(),
         target: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
@@ -80,10 +87,11 @@ pub fn info() -> VersionInfo {
 #[must_use]
 pub fn human(info: &VersionInfo) -> String {
     format!(
-        "{} {} (protocol {}, rbxport {})",
+        "{} {} (protocol {}, rbxport {} {})",
         info.name,
         info.version,
         info.protocol,
+        info.rbxport_version,
         &info.rbxport_rev[..12.min(info.rbxport_rev.len())]
     )
 }
@@ -108,5 +116,28 @@ mod tests {
             .collect();
         assert!(!pins.is_empty());
         assert!(pins.iter().all(|rev| *rev == RBXPORT_REV), "{pins:?}");
+    }
+
+    /// `RBXPORT_VERSION` is the version Cargo.lock resolved the pinned
+    /// crates to, and rbx-cli's major.minor is rbxport's.
+    #[test]
+    fn the_rbxport_version_matches_the_lock_and_the_crate() {
+        // Line by line, so a CRLF checkout reads the same.
+        let lock = include_str!("../Cargo.lock");
+        let locked = lock
+            .split("[[package]]")
+            .find(|p| p.lines().any(|l| l.trim_end() == "name = \"rbl-core\""))
+            .and_then(|p| {
+                p.lines()
+                    .find_map(|l| l.trim_end().strip_prefix("version = \""))
+            })
+            .and_then(|v| v.strip_suffix('"'))
+            .expect("rbl-core in Cargo.lock");
+        assert_eq!(locked, RBXPORT_VERSION);
+        let major_minor = |v: &str| v.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
+        assert_eq!(
+            major_minor(env!("CARGO_PKG_VERSION")),
+            major_minor(RBXPORT_VERSION)
+        );
     }
 }

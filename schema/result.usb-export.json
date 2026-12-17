@@ -399,7 +399,7 @@
           "minimum": 0
         },
         "exportStages": {
-          "description": "Within `exportMs`: time spent in each rbl-export stage, by the\nstage's own name (`checking`, `planning`, `copying`, `converting`,\n`database`, `verifying`, `publishing`, `recovering`). A stage lasts\nuntil the next one starts; `publishing` includes the read-back of\nthe published databases. Absent for `--dry-run`.",
+          "description": "Within `exportMs`: time spent in each rbl-export stage, by the\nstage's own name (`checking`, `planning`, `copying`, `converting`,\n`database`, `verifying`, `publishing`, `finalizing`, `recovering`).\nA stage lasts until the next one starts; `finalizing` is rbl-export's\nread-back of the published databases and its sync receipt. Absent\nfor `--dry-run`.",
           "type": [
             "object",
             "null"

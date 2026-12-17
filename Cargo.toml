@@ -1,6 +1,6 @@
 [package]
 name = "rbx-cli"
-version = "0.3.0"
+version = "1.13.0"
 edition = "2021"
 rust-version = "1.89"
 license = "GPL-2.0-or-later"
@@ -20,21 +20,23 @@ path = "src/main.rs"
 name = "rbx_cli"
 path = "src/lib.rs"
 
-# rbxport crates, pinned to one exact commit. Bump all of them together, and
-# update `RBXPORT_REV` in src/version.rs (a test checks they agree).
+# rbxport crates, pinned to one exact commit: the release tag v1.13.0. Bump
+# all of them together (to a release tag's commit), and update `RBXPORT_REV`
+# and `RBXPORT_VERSION` in src/version.rs (tests check they agree). This
+# crate's major.minor follows rbxport's (see CLAUDE.md).
 # Do NOT add rbl-deck (it vendors Rubber Band) or anything Tauri.
 [dependencies]
-rbl-analysis = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-anlz = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-audio = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-core = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-db = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-devices = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-export = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-index = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-link = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-onelibrary = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-pdb = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
+rbl-analysis = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-anlz = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-audio = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-core = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-db = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-devices = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-export = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-index = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-link = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-onelibrary = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-pdb = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
 
 clap = { version = "4.5", features = ["derive", "wrap_help"] }
 ctrlc = { version = "3.4", features = ["termination"] }
@@ -60,9 +62,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 [dev-dependencies]
 # The stand-in player rbxport tests its link servers with, and the
 # remote-database message kinds it speaks.
-rbl-dbserver = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-fakecdj = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
-rbl-nfs = { git = "https://github.com/chrisle/rbxport", rev = "d0ff75b378ec85be891d9f3067ada1e82bad4cae" }
+rbl-dbserver = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-fakecdj = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
+rbl-nfs = { git = "https://github.com/chrisle/rbxport", rev = "e69b807757a543d9ee61ea1779e6a9070057d23f" }
 tempfile = "3"
 
 [lints.rust]
