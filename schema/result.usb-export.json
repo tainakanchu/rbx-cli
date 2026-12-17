@@ -390,7 +390,7 @@
           "minimum": 0
         },
         "exportSetupMs": {
-          "description": "Within `exportMs`: from the start of the rbl-export call to its first\nprogress stage (recovery, reading the device's databases and\nanalysis, planning). All of `exportMs` when the device was already\nup to date. Absent for `--dry-run`.",
+          "description": "Within `exportMs`: from the start of the rbl-export call to its first\nprogress stage (reading the device's databases and analysis,\nplanning); all of `exportMs` when no stage was reported (a device\nalready up to date). Absent for `--dry-run`.",
           "type": [
             "integer",
             "null"

@@ -212,9 +212,9 @@ pub struct Timings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_ms: Option<u64>,
     /// Within `exportMs`: from the start of the rbl-export call to its first
-    /// progress stage (recovery, reading the device's databases and
-    /// analysis, planning). All of `exportMs` when the device was already
-    /// up to date. Absent for `--dry-run`.
+    /// progress stage (reading the device's databases and analysis,
+    /// planning); all of `exportMs` when no stage was reported (a device
+    /// already up to date). Absent for `--dry-run`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_setup_ms: Option<u64>,
     /// Within `exportMs`: time spent in each rbl-export stage, by the
@@ -468,7 +468,12 @@ fn prepare(ctx: &Context<'_>, index: usize) -> Prepared {
             out.meta = Some(hit.meta);
             out.from = Some(AnalysisSource::Cache);
         } else if let Some((entry, mut files)) = device(&mut out.times) {
-            out.device_files = Some(files.clone());
+            // Kept for `build_tracks` only where it reads the device's files
+            // for this track: no `cues` (carry the device's cue lists) or
+            // `keepDevice` (the device's cues and grid may be kept).
+            if track.cues.is_none() || options.on_device_changes == OnDeviceChanges::KeepDevice {
+                out.device_files = Some(files.clone());
+            }
             match anlz::strip_cues(&mut files) {
                 Ok(()) => {
                     if !entry.grid_override {
@@ -971,12 +976,33 @@ fn kept_tracks(
 fn stage_phase(stage: &str) -> &'static str {
     match stage {
         "checking" => "check",
-        "copying" => "copy",
+        // The `copy` phase copies or converts a track's audio.
+        "copying" | "converting" => "copy",
         "database" => "database",
         "verifying" => "verify",
         "publishing" => "publish",
         _ => "export",
     }
+}
+
+/// Where an rbl-export progress report puts the export: the phase, the
+/// track it concerns (its position in rbl-export's list), and the
+/// `current`/`total` of the progress line.
+fn progress_position(p: &rbl_export::ExportProgress) -> (&'static str, usize, usize, usize) {
+    // A per-file report (bytes, milliseconds) carries the track's position
+    // in `tracks_done`/`tracks_total`; `done`/`total` then count that
+    // file's bytes or milliseconds (or are 0).
+    let (track, total) = if p.tracks_total > 0 {
+        (p.tracks_done, p.tracks_total)
+    } else {
+        (p.done, p.total)
+    };
+    let current = if matches!(p.stage, "checking" | "copying" | "converting") {
+        track
+    } else {
+        total
+    };
+    (stage_phase(p.stage), track, current, total)
 }
 
 #[allow(
@@ -1295,25 +1321,13 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
         },
         &mut |p| {
             clock.observe(p.stage);
-            // A per-file event (bytes, milliseconds) carries the track's
-            // position in `tracks_done`/`tracks_total`; `done`/`total` then
-            // count that file's bytes or milliseconds (or are 0).
-            let (done, total) = if p.tracks_total > 0 {
-                (p.tracks_done, p.tracks_total)
-            } else {
-                (p.done, p.total)
-            };
-            let item = (done < requested && !p.title.is_empty()).then(|| ProgressItem {
-                index: Some(done),
-                reference: request.tracks[done].reference.clone(),
+            let (phase, track, current, total) = progress_position(p);
+            let item = (track < requested && !p.title.is_empty()).then(|| ProgressItem {
+                index: Some(track),
+                reference: request.tracks[track].reference.clone(),
                 title: p.title.clone(),
             });
-            let current = if matches!(p.stage, "checking" | "copying") {
-                done
-            } else {
-                total
-            };
-            output::progress(stage_phase(p.stage), current as u64, total as u64, item);
+            output::progress(phase, current as u64, total as u64, item);
         },
         &crate::cancel::requested,
     )
@@ -1378,14 +1392,14 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
         }
         verified
     } else {
-        output::progress("verify", 1, 1, None);
         if !report.verified {
             return Err(CliError::new(
                 ErrorCode::VerificationFailed,
                 "rbl-export did not report the published export as verified",
             ));
         }
-        report.verified
+        output::progress("verify", 1, 1, None);
+        true
     };
 
     // Record where each track's analysis came from, for the next export.
@@ -1855,10 +1869,15 @@ pub fn human(result: &ExportResult) -> String {
         );
     }
     let tm = &result.timings;
+    let read_back = if tm.verify_ms > 0 {
+        format!(", read-back {} ms", tm.verify_ms)
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         s,
-        "  time:      {} ms (analyze {} ms, export {} ms, verify {} ms)",
-        tm.total_ms, tm.analyze_ms, tm.export_ms, tm.verify_ms
+        "  time:      {} ms (analyze {} ms, export {} ms{read_back})",
+        tm.total_ms, tm.analyze_ms, tm.export_ms
     );
     if let Some(stages) = tm.export_stages.as_ref().filter(|s| !s.is_empty()) {
         let parts: Vec<String> = stages.iter().map(|(k, v)| format!("{k} {v} ms")).collect();
@@ -1903,6 +1922,32 @@ mod tests {
         assert_eq!(stages["checking"], 70);
         assert_eq!(stages["copying"], 200);
         assert_eq!(stages["publishing"], 80);
+    }
+
+    #[test]
+    fn upstream_stages_map_to_phases_and_track_positions() {
+        let report = |stage: &'static str, done, total, tracks_done, tracks_total| {
+            progress_position(&rbl_export::ExportProgress {
+                stage,
+                done,
+                total,
+                tracks_done,
+                tracks_total,
+                ..Default::default()
+            })
+        };
+        // Per track.
+        assert_eq!(report("checking", 2, 5, 0, 0), ("check", 2, 2, 5));
+        assert_eq!(report("copying", 3, 5, 0, 0), ("copy", 3, 3, 5));
+        // Per file: bytes or milliseconds in done/total, the track in tracks_*.
+        assert_eq!(report("checking", 2, 5, 2, 5), ("check", 2, 2, 5));
+        assert_eq!(report("copying", 0, 0, 3, 5), ("copy", 3, 3, 5));
+        assert_eq!(report("converting", 4000, 8000, 1, 5), ("copy", 1, 1, 5));
+        // Whole-export stages.
+        assert_eq!(report("database", 0, 0, 0, 0), ("database", 0, 0, 0));
+        assert_eq!(report("verifying", 0, 0, 0, 0), ("verify", 0, 0, 0));
+        assert_eq!(report("publishing", 0, 0, 0, 0), ("publish", 0, 0, 0));
+        assert_eq!(report("planning", 1, 5, 0, 0), ("export", 1, 5, 5));
     }
 
     #[test]

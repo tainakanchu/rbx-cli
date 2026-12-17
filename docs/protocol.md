@@ -69,6 +69,7 @@ optional `item` (`index` into the request's `tracks`, `ref`, `title`).
 | `analyze` | tracks done / tracks | Tags, analysis (cache, device, or generated) and artwork, in parallel; one line per finished track |
 | `check` | track index / tracks | rbl-export checks each track (unchanged?) |
 | `copy` | track index / tracks | rbl-export copies (or converts) a track's audio |
+| `export` | varies | Other rbl-export steps: recovering an interrupted publication, planning (hashing sources whose stamps changed) |
 | `database` | tracks / tracks | Building `export.pdb` and `exportLibrary.db` |
 | `verify` | — | Staged verification inside rbl-export; then `0/1` and `1/1` once the published databases are known to read back (see [Result](#result-data)) |
 | `publish` | tracks / tracks | Atomic publication of the staged generation |
@@ -78,7 +79,7 @@ Progress lines are throttled: a line identical to the previous one (same
 rbl-export reports every 64 KiB checked and every MiB copied, which
 otherwise floods the pipe with repeats. A line that differs in any of those
 (the first of a phase, a phase change, the next track) and every line with
-`current == total` is written at once, so no state is lost: a dropped line
+`current == total` where `total > 0` is written at once, so no state is lost: a dropped line
 is a repeat of one already written. For `check`/`copy`, `current` and
 `item.index` are the track's position also on rbl-export's per-file
 (byte-level) reports.
@@ -366,8 +367,9 @@ covered it — that time is in `exportMs`), `totalMs`. Added, optional
 - `buildMs` — building the track list handed to rbl-export (with
   `prune: false`, including the tracks kept from the device).
 - `exportSetupMs` — part of `exportMs` before rbl-export's first progress
-  stage (recovery, reading the device's databases and analysis, planning);
-  all of it when the device was already up to date.
+  stage (reading the device's databases and analysis, planning). When the
+  device was already up to date and no stage was reported, all of
+  `exportMs`.
 - `exportStages` — part of `exportMs` by rbl-export's own stage name
   (`recovering`, `verifying`, `checking`, `planning`, `copying`,
   `converting`, `database`, `publishing`): a stage lasts until the next one

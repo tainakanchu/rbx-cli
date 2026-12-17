@@ -33,9 +33,10 @@ pub struct Progress {
     pub protocol: u32,
     /// The command reporting, e.g. `usb.export`.
     pub command: String,
-    /// The current phase. For `usb.export`: `preparing`, `analyzing`,
-    /// `checking`, `copying`, `database`, `verifying`, `publishing`. For
-    /// `link.serve`: `analyze`, `library`.
+    /// The current phase. For `usb.export`: `plan`, `analyze`, `check`,
+    /// `copy`, `database`, `verify`, `publish`, and `export` for other
+    /// rbl-export steps (recovery, planning). For `link.serve`: `analyze`,
+    /// `library`.
     pub phase: String,
     /// Items completed so far in this phase.
     pub current: u64,

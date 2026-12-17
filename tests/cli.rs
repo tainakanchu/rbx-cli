@@ -804,7 +804,11 @@ fn on_device_changes_fail_was_removed_in_protocol_2() {
 fn analysis_on_the_device_stands_in_for_an_empty_cache() {
     let f = fixture(&[("d.wav", 8.0, 120.0)]);
     let request = json!({ "tracks": [{ "path": track(&f, "d.wav") }] });
-    assert_eq!(export(&f, &request).code, 0);
+    let first = export(&f, &request);
+    assert_eq!(first.code, 0, "{:#}", first.terminal());
+    // A player saves a memory cue: the device's analysis stands in for the
+    // empty cache and the cue is carried over.
+    add_memory_cue_on_device(&f.usb, first.data(), 3000);
     let other_cache = f.cache.with_file_name("other-cache");
     let out = run(
         &[
@@ -821,6 +825,14 @@ fn analysis_on_the_device_stands_in_for_an_empty_cache() {
     assert_eq!(out.code, 0, "{:#}", out.terminal());
     assert_eq!(out.data()["analysis"]["deviceReuse"], 1);
     assert_eq!(out.data()["analysis"]["generated"], 0);
+    let cue_times = |data: &Value| -> Vec<u32> {
+        anlz(&f.usb, data, 0, "EXT")
+            .cue_entries()
+            .iter()
+            .map(|e| e.time_ms)
+            .collect()
+    };
+    assert_eq!(cue_times(out.data()), vec![3000]);
     // …and was put in that cache.
     let again = run(
         &[
@@ -835,6 +847,48 @@ fn analysis_on_the_device_stands_in_for_an_empty_cache() {
         Some(&request.to_string()),
     );
     assert_eq!(again.data()["analysis"]["cacheHits"], 1);
+    assert_eq!(cue_times(again.data()), vec![3000]);
+}
+
+#[test]
+fn keep_device_with_analysis_from_the_device_keeps_the_player_cue() {
+    let f = fixture(&[("k.wav", 8.0, 120.0)]);
+    let request = |cue_ms: u32| {
+        json!({
+            "options": { "onDeviceChanges": "keepDevice" },
+            "tracks": [{ "path": track(&f, "k.wav"),
+                         "cues": [{ "type": "hot", "slot": "A", "timeMs": cue_ms }] }]
+        })
+    };
+    let first = export(&f, &request(1000));
+    assert_eq!(first.code, 0, "{:#}", first.terminal());
+    add_memory_cue_on_device(&f.usb, first.data(), 3000);
+    let other_cache = f.cache.with_file_name("other-cache");
+    let out = run(
+        &[
+            "usb",
+            "export",
+            "--json",
+            "--to",
+            f.usb.to_str().unwrap(),
+            "--cache-dir",
+            other_cache.to_str().unwrap(),
+        ],
+        Some(&request(2000).to_string()),
+    );
+    assert_eq!(out.code, 0, "{:#}", out.terminal());
+    let data = out.data();
+    assert_eq!(data["analysis"]["deviceReuse"], 1);
+    assert_eq!(data["items"][0]["deviceChangesKept"], true);
+    let times: Vec<u32> = anlz(&f.usb, data, 0, "EXT")
+        .cue_entries()
+        .iter()
+        .map(|e| e.time_ms)
+        .collect();
+    assert!(
+        times.contains(&1000) && times.contains(&3000) && !times.contains(&2000),
+        "{times:?}"
+    );
 }
 
 #[test]
