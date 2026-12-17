@@ -61,6 +61,18 @@ pub enum ConflictReason {
     /// The tracks/playlists handed to rbl-export are inconsistent
     /// (duplicate ids or paths, a missing parent folder).
     InconsistentRequest,
+    /// A name or text is longer than the device's databases can hold (a
+    /// track's tags, a playlist, color or My Tag name). Shorten it and sync
+    /// again; nothing was written.
+    TextTooLong,
+    /// A track's audio (or its conversion) is 4 GiB or more and the device
+    /// is FAT32 (`name` = its title, when rbxport named one). Format the
+    /// device as exFAT or leave the track out; nothing was written.
+    FileTooLargeForFat32,
+    /// A track already on the device has analysis files that are missing or
+    /// cannot be read safely. Restore them or re-analyze the track in
+    /// rekordbox; nothing was changed.
+    DeviceAnalysisUnusable,
     /// Anything not recognised above.
     Other,
 }
@@ -111,6 +123,19 @@ pub struct ConflictDetails {
 }
 
 impl ConflictDetails {
+    /// `exportLibrary.db` on the device could not be read
+    /// (`ExportError::OneLibraryRead`).
+    #[must_use]
+    pub fn unreadable_one_library() -> Self {
+        Self {
+            reason: ConflictReason::UnreadableLibrary,
+            database: Some(Database::OneLibrary),
+            name: None,
+            device_track_id: None,
+            tracks: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn to_value(&self) -> serde_json::Value {
         serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
@@ -151,7 +176,23 @@ pub fn classify(message: &str) -> ConflictDetails {
     let quoted = |open: &str, close: &str| between(message, open, close).map(str::to_owned);
     let has = |needle: &str| message.contains(needle);
 
-    if has("has cue points added or changed on a player, and this sync would take it off") {
+    if has("FAT32 stick holds no file of") {
+        details.reason = R::FileTooLargeForFat32;
+        details.name = message
+            .strip_prefix('\'')
+            .and_then(|rest| {
+                rest.split_once("' is ")
+                    .or_else(|| rest.split_once("' would be "))
+            })
+            .map(|(title, _)| title.to_owned());
+    } else if has("than export.pdb can hold") || has("has a name too long for exportExt.pdb") {
+        details.reason = R::TextTooLong;
+        details.database = Some(Database::DeviceLibrary);
+    } else if message.starts_with("USB track '")
+        && has("Restore its analysis files or re-analyze the track")
+    {
+        details.reason = R::DeviceAnalysisUnusable;
+    } else if has("has cue points added or changed on a player, and this sync would take it off") {
         details.reason = R::DeviceCuesOnRemovedTrack;
         details.name = message
             .strip_prefix('\'')
@@ -189,16 +230,24 @@ pub fn classify(message: &str) -> ConflictDetails {
         details.reason = R::Ownership;
     } else if has("changed the device track identities") {
         details.reason = R::IdentitiesChanged;
-    } else if has("two existing device libraries disagree") || has("two libraries differ") {
+    } else if has("two existing device libraries disagree")
+        || has("two libraries differ")
+        || message.starts_with("The USB's two libraries")
+    {
         details.reason = R::LibrariesDisagree;
     } else if has("Both PIONEER and .PIONEER") {
         details.reason = R::BothRoots;
     } else if message.starts_with("Cannot read Device Library")
         || message.starts_with("Invalid Device Library")
+        || message.starts_with("The Device Library's category, sort or column settings")
+        || message.starts_with("The Device Library's color settings")
     {
         details.reason = R::UnreadableLibrary;
         details.database = Some(Database::DeviceLibrary);
-    } else if message.starts_with("OneLibrary integrity check failed") {
+    } else if message.starts_with("OneLibrary integrity check failed")
+        || message.starts_with("The device's OneLibrary catalog is incomplete")
+        || message.starts_with("could not read exportLibrary.db")
+    {
         details.reason = R::UnreadableLibrary;
         details.database = Some(Database::OneLibrary);
     } else if message.starts_with("Unsupported OneLibrary schema") {
@@ -211,6 +260,8 @@ pub fn classify(message: &str) -> ConflictDetails {
         || has("generation did not verify")
     {
         details.reason = R::StagedVerificationFailed;
+    } else if message.starts_with("This USB's library could not be checked for My Tag names") {
+        details.reason = R::UnreadableLibrary;
     } else if message.starts_with("Invalid device-relative path") || has("points outside the USB") {
         details.reason = R::InvalidDevicePath;
     } else if let Some(id) =
@@ -223,6 +274,10 @@ pub fn classify(message: &str) -> ConflictDetails {
         "Unresolved device playlist track",
         "Missing USB track metadata",
         "Missing track in existing playlist",
+        "A USB catalog contains duplicate track IDs",
+        "A USB playlist or history refers to a missing track",
+        "USB track IDs exceed the database range",
+        "USB history IDs exceed the database range",
     ]
     .iter()
     .any(|m| message.starts_with(m))
@@ -236,6 +291,7 @@ pub fn classify(message: &str) -> ConflictDetails {
         "Ambiguous playlist identity",
         "Duplicate tracks or invalid playlist membership",
         "Conversion would create duplicate audio path",
+        "Two exported audio paths point to the same file",
     ]
     .iter()
     .any(|m| message.starts_with(m))
@@ -299,6 +355,29 @@ mod tests {
             ("Missing parent folder for 'Crates'", R::InconsistentRequest, None, Some("Crates"), None),
             ("Duplicate tracks or invalid playlist membership", R::InconsistentRequest, None, None, None),
             ("Conversion would create duplicate audio path: /Contents/a.wav", R::InconsistentRequest, None, None, None),
+            ("'Long Mix' is 4294967296 bytes once converted, and a FAT32 stick holds no file of 4294967296 bytes or more (4 GiB). Nothing more was written. Format the stick as exFAT or leave the track out of the sync.", R::FileTooLargeForFat32, None, Some("Long Mix"), None),
+            ("'Long Mix' would be 4294967296 bytes or more once converted, and a FAT32 stick holds no file of 4294967296 bytes or more (4 GiB). Nothing more was written. Format the stick as exFAT or leave the track out of the sync.", R::FileTooLargeForFat32, None, Some("Long Mix"), None),
+            ("'Long Mix' is 5000000000 bytes, and a FAT32 stick holds no file of 4294967296 bytes or more (4 GiB). Nothing was written. Format the stick as exFAT or leave the track out of the sync. One more track is over it too.", R::FileTooLargeForFat32, None, Some("Long Mix"), None),
+            ("'Track' has more text in its title, comment and other tags than export.pdb can hold for one track (9000 bytes; at most 8000). Shorten them and sync again; the USB was left as it was.", R::TextTooLong, Some(D::DeviceLibrary), None, None),
+            ("The playlist name 'Very long…' is longer than export.pdb can hold (900 bytes; at most 800). Shorten it and sync again; the USB was left as it was.", R::TextTooLong, Some(D::DeviceLibrary), None, None),
+            ("Color 3's name is longer than export.pdb can hold (90 bytes; at most 80). Shorten it and sync again; no database was published.", R::TextTooLong, Some(D::DeviceLibrary), None, None),
+            ("The My Tag 'Long…' has a name too long for exportExt.pdb (300 UTF-16 units; at most 216 for plain ASCII, 108 otherwise). Shorten it in rekordbox or RBXport and sync again; this sync changed nothing on the USB.", R::TextTooLong, Some(D::DeviceLibrary), None, None),
+            ("USB track 'Kept' has analysis files that could not be read safely. Restore its analysis files or re-analyze the track in rekordbox before retrying. The USB was left unchanged.", R::DeviceAnalysisUnusable, None, None, None),
+            ("The USB's two libraries, export.pdb and exportLibrary.db, differ on track 'X', so this first sync stopped before changing anything. Include that track in this sync if it is in your library, or delete it from the USB in rekordbox, then sync again.", R::LibrariesDisagree, None, None, None),
+            ("The USB's two libraries cannot uniquely identify Device Library track 4. Reconcile the two device libraries in rekordbox before syncing again.", R::LibrariesDisagree, None, None, None),
+            ("The USB's two libraries record conflicting master IDs for the same audio path (Device Library track 4). Reconcile the two device libraries in rekordbox before syncing again.", R::LibrariesDisagree, None, None, None),
+            ("The Device Library's color settings are malformed or unsupported; its settings were left unchanged.", R::UnreadableLibrary, Some(D::DeviceLibrary), None, None),
+            ("The Device Library's category, sort or column settings are malformed or unsupported; its settings were left unchanged.", R::UnreadableLibrary, Some(D::DeviceLibrary), None, None),
+            ("The device's OneLibrary catalog is incomplete: the property table in PIONEER/rekordbox/exportLibrary.db has no row, so its schema version cannot be read.", R::UnreadableLibrary, Some(D::OneLibrary), None, None),
+            ("could not read exportLibrary.db: file is not a database", R::UnreadableLibrary, Some(D::OneLibrary), None, None),
+            ("This USB's library could not be checked for My Tag names that fit before anything was changed (bad page). Nothing on the USB was changed.", R::UnreadableLibrary, None, None, None),
+            ("Unsupported OneLibrary schema: dbVersion is \"9\" (expected \"8\"); the device was left unchanged. RBXport only rewrites a catalog whose version and every table and column it knows.", R::UnsupportedOnelibrary, Some(D::OneLibrary), None, None),
+            ("A USB catalog contains duplicate track IDs. Reconcile the device in rekordbox before syncing.", R::InconsistentDeviceLibrary, None, None, None),
+            ("A USB playlist or history refers to a missing track in its catalog. Reconcile the device in rekordbox before syncing.", R::InconsistentDeviceLibrary, None, None, None),
+            ("USB track IDs exceed the database range.", R::InconsistentDeviceLibrary, None, None, None),
+            ("USB history IDs exceed the database range.", R::InconsistentDeviceLibrary, None, None, None),
+            ("Two exported audio paths point to the same file. The device was left unchanged.", R::InconsistentRequest, None, None, None),
+            ("This USB belongs to a different or older unverified master library.", R::Ownership, None, None, None),
             ("Missing OneLibrary output", R::Other, None, None, None),
             ("Analysis directory space exhausted", R::Other, None, None, None),
             ("something new", R::Other, None, None, None),

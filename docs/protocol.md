@@ -72,7 +72,7 @@ optional `item` (`index` into the request's `tracks`, `ref`, `title`).
 | `export` | varies | Other rbl-export steps: recovering an interrupted publication, planning (hashing sources whose stamps changed) |
 | `database` | tracks / tracks | Building `export.pdb` and `exportLibrary.db` |
 | `verify` | — | Staged verification inside rbl-export; then `0/1` and `1/1` once the published databases are known to read back (see [Result](#result-data)) |
-| `publish` | tracks / tracks | Atomic publication of the staged generation |
+| `publish` | tracks / tracks | Atomic publication of the staged generation, and rbl-export's read-back of it (its `publishing` and `finalizing` stages) |
 
 Progress lines are throttled: a line identical to the previous one (same
 `phase`, `current`, `total` and `item`) is written at most every 100 ms —
@@ -128,7 +128,7 @@ optional `details`.
 | `io` | Other I/O errors |
 | `port_unavailable` | `link serve`: a LINK port could not be bound (usually rekordbox, or another LINK application, holds it; the message names the port) |
 | `link_down` | `link serve`: the link went down (the interface lost its address, or no device number could be had) |
-| `internal` | Anything else (including `exportLibrary.db` failures) |
+| `internal` | Anything else (including failures writing `exportLibrary.db`; a device `exportLibrary.db` that cannot be read is a `conflict`, `unreadable_library`) |
 
 ### Conflict reasons
 
@@ -155,15 +155,18 @@ A `conflict` error's `details` (schema `details.conflict.json`; capability
 | `history_references_track` | A track being removed is still in the device's history | — |
 | `ownership` | The device belongs to a different (or older, unverified) library | — |
 | `identities_changed` | rekordbox changed the device's track identities | — |
-| `libraries_disagree` | The device's two existing libraries disagree | — |
+| `libraries_disagree` | The device's two existing libraries (`export.pdb`, `exportLibrary.db`) disagree, or cannot tell a track apart | — |
 | `both_roots` | Both `PIONEER` and `.PIONEER` hold a library | — |
-| `unreadable_library` | A device database cannot be read or fails its integrity check (`database`) | — |
+| `unreadable_library` | A device database (or its settings) cannot be read, is incomplete or fails its integrity check (`database`) | — |
 | `unsupported_onelibrary` | `exportLibrary.db` has a schema version rbxport does not support | — |
 | `device_changed_during_sync` | Another program changed the device while the export was staging | — |
 | `staged_verification_failed` | The staged generation did not verify before publication | — |
 | `invalid_device_path` | A device library path is invalid or points outside the device | — |
-| `inconsistent_device_library` | A device playlist or the history references a track or folder the device library lacks (`deviceTrackId` when named) | — |
-| `inconsistent_request` | The tracks/playlists given to rbl-export are inconsistent (duplicate ids or audio paths, a missing parent folder) | — |
+| `inconsistent_device_library` | A device playlist or the history references a track or folder the device library lacks, or its track ids are duplicated or out of range (`deviceTrackId` when named) | — |
+| `inconsistent_request` | The tracks/playlists given to rbl-export are inconsistent (duplicate ids or audio paths, two audio paths that are the same file, a missing parent folder) | — |
+| `text_too_long` | A track's tags, a playlist name, a color name or a My Tag name is longer than the device's databases can hold (`database`: `deviceLibrary`). Shorten it; nothing was written | — |
+| `file_too_large_for_fat32` | A track's audio, or its conversion, is 4 GiB or more and the device is FAT32 (`name` = its title, when named). Format the device as exFAT or leave the track out; nothing was written | — |
+| `device_analysis_unusable` | A track already on the device has analysis files that are missing or cannot be read safely. Restore them or re-analyze it in rekordbox; nothing was changed | — |
 | `other` | Anything else | — |
 
 rbl-export reports conflicts as text only, so rbx-cli derives `reason`,
@@ -372,8 +375,11 @@ covered it — that time is in `exportMs`), `totalMs`. Added, optional
   `exportMs`.
 - `exportStages` — part of `exportMs` by rbl-export's own stage name
   (`recovering`, `verifying`, `checking`, `planning`, `copying`,
-  `converting`, `database`, `publishing`): a stage lasts until the next one
-  starts; `publishing` includes the read-back after publication.
+  `converting`, `database`, `publishing`, `finalizing`): a stage lasts until
+  the next one starts. `finalizing` (since rbx-cli 1.13.0 / rbxport 1.13) is
+  rbl-export's read-back of the published databases and its sync receipt;
+  before, that time was part of `publishing`. Stage names are rbxport's and
+  new ones may appear with a new rbxport.
 
 `metrics` (absent for `--dry-run`) are rbl-export's counters for the export
 call: `audioBytesRead`, `analysisBytesRead`, `databaseBytesRead`,
@@ -629,7 +635,10 @@ list` shows (never forced; any other path is `not_found`) →
 
 ## `version`
 
-`{ name, version, protocol, rbxportRev, rbxportRepository, capabilities: [..], target }`.
+`{ name, version, protocol, rbxportRev, rbxportVersion, rbxportRepository, capabilities: [..], target }`.
+`rbxportRev` is the exact rbxport commit the `rbl-*` crates are built from;
+`rbxportVersion` (added in 1.13.0) is the rbxport release that commit is
+tagged as (e.g. `1.13.0`).
 Capabilities are stable strings (`usb.export`, `usb.export.cues`,
 `usb.export.beatGrid.anchors`, `usb.export.analysisCache`, …); test for them
 rather than comparing versions. Added in 0.1.1: `usb.export.conflictReasons`
@@ -642,6 +651,12 @@ and the `link.serve*` capabilities with the `link serve` command; later
 
 ## Versioning policy
 
+- rbx-cli's own version follows rbxport's: rbx-cli X.Y.Z is built on
+  rbxport vX.Y; Z counts rbx-cli's own releases on that base and resets to 0
+  when moving to a new rbxport minor (0.3.0 was followed by 1.13.0, built on
+  rbxport v1.13.0). Compatibility for callers is signalled by `protocol` and
+  the capabilities, not by the version number. The exact upstream commit is
+  `rbxportRev` in `version`.
 - `protocol` (envelope and request/result shapes) is an integer, currently
   **2**, carried on every line and in `version`.
 - **Additive** changes keep the number: new optional request fields, new

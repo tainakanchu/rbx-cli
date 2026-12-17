@@ -145,7 +145,7 @@ fn artwork_path(id: u32) -> String {
 
 fn write_track_files(share_root: &Path, track: &LibraryTrack) -> Result<(), String> {
     if track.analysis.iter().any(|(e, _)| e == "DAT") {
-        let dat = rbl_anlz::resolve(share_root, &analysis_path(track.id));
+        let dat = rbl_anlz::resolve(share_root, &analysis_path(track.id)).map_err(db_error)?;
         if let Some(parent) = dat.parent() {
             std::fs::create_dir_all(parent).map_err(db_error)?;
         }
@@ -158,7 +158,7 @@ fn write_track_files(share_root: &Path, track: &LibraryTrack) -> Result<(), Stri
         }
     }
     if let Some(image) = &track.artwork {
-        let target = rbl_anlz::resolve(share_root, &artwork_path(track.id));
+        let target = rbl_anlz::resolve(share_root, &artwork_path(track.id)).map_err(db_error)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(db_error)?;
         }

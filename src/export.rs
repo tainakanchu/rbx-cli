@@ -219,9 +219,10 @@ pub struct Timings {
     pub export_setup_ms: Option<u64>,
     /// Within `exportMs`: time spent in each rbl-export stage, by the
     /// stage's own name (`checking`, `planning`, `copying`, `converting`,
-    /// `database`, `verifying`, `publishing`, `recovering`). A stage lasts
-    /// until the next one starts; `publishing` includes the read-back of
-    /// the published databases. Absent for `--dry-run`.
+    /// `database`, `verifying`, `publishing`, `finalizing`, `recovering`).
+    /// A stage lasts until the next one starts; `finalizing` is rbl-export's
+    /// read-back of the published databases and its sync receipt. Absent
+    /// for `--dry-run`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_stages: Option<BTreeMap<String, u64>>,
 }
@@ -810,6 +811,9 @@ fn build_tracks(
                 isrc: track.isrc.clone().unwrap_or_default(),
                 // Requests carry no library ContentLink: 0 is "unknown".
                 content_link: 0,
+                // The format code follows the output file's extension, as
+                // it did before rbxport recorded it separately.
+                audio_file_type: None,
             },
             cues,
             device: None,
@@ -980,7 +984,9 @@ fn stage_phase(stage: &str) -> &'static str {
         "copying" | "converting" => "copy",
         "database" => "database",
         "verifying" => "verify",
-        "publishing" => "publish",
+        // `finalizing` (rbxport 1.13): the read-back of the published
+        // databases and the sync receipt, part of publishing before.
+        "publishing" | "finalizing" => "publish",
         _ => "export",
     }
 }
@@ -1285,6 +1291,8 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
             device_id: 0,
             device_only: false,
             id: p.id,
+            // Requests carry playlists, not History sessions.
+            history_id: 0,
             name: p.name.clone(),
             parent_id: p.parent_id,
             folder: p.folder,
@@ -1947,6 +1955,7 @@ mod tests {
         assert_eq!(report("database", 0, 0, 0, 0), ("database", 0, 0, 0));
         assert_eq!(report("verifying", 0, 0, 0, 0), ("verify", 0, 0, 0));
         assert_eq!(report("publishing", 0, 0, 0, 0), ("publish", 0, 0, 0));
+        assert_eq!(report("finalizing", 0, 0, 0, 0), ("publish", 0, 0, 0));
         assert_eq!(report("planning", 1, 5, 0, 0), ("export", 1, 5, 5));
     }
 

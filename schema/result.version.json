@@ -26,6 +26,10 @@
       "description": "The rbxport commit the `rbl-*` crates are built from.",
       "type": "string"
     },
+    "rbxportVersion": {
+      "description": "The rbxport release that commit is tagged as (e.g. `1.13.0`).",
+      "type": "string"
+    },
     "target": {
       "description": "`<os>-<arch>` of this build.",
       "type": "string"
@@ -40,6 +44,7 @@
     "version",
     "protocol",
     "rbxportRev",
+    "rbxportVersion",
     "rbxportRepository",
     "capabilities",
     "target"

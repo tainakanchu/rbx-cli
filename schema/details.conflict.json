@@ -146,6 +146,21 @@
           "const": "inconsistent_request"
         },
         {
+          "description": "A name or text is longer than the device's databases can hold (a\ntrack's tags, a playlist, color or My Tag name). Shorten it and sync\nagain; nothing was written.",
+          "type": "string",
+          "const": "text_too_long"
+        },
+        {
+          "description": "A track's audio (or its conversion) is 4 GiB or more and the device\nis FAT32 (`name` = its title, when rbxport named one). Format the\ndevice as exFAT or leave the track out; nothing was written.",
+          "type": "string",
+          "const": "file_too_large_for_fat32"
+        },
+        {
+          "description": "A track already on the device has analysis files that are missing or\ncannot be read safely. Restore them or re-analyze the track in\nrekordbox; nothing was changed.",
+          "type": "string",
+          "const": "device_analysis_unusable"
+        },
+        {
           "description": "Anything not recognised above.",
           "type": "string",
           "const": "other"

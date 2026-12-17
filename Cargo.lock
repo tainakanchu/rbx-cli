@@ -668,6 +668,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hex"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1377,8 +1383,8 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rbl-analysis"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "realfft",
  "serde",
@@ -1389,8 +1395,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-anlz"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "rbl-core",
  "serde",
@@ -1400,8 +1406,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-audio"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "mp3lame-encoder",
  "rbl-core",
@@ -1414,8 +1420,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-core"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "chrono",
  "dirs",
@@ -1427,22 +1433,26 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "unicode-normalization",
+ "winapi-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rbl-db"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "base64",
  "blowfish",
  "byteorder",
  "cipher",
  "dirs",
+ "hex",
  "image",
  "lofty",
  "rbl-anlz",
  "rbl-core",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1450,13 +1460,15 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tracing",
+ "unicode-normalization",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
 name = "rbl-dbserver"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "socket2",
  "thiserror 2.0.20",
@@ -1465,10 +1477,12 @@ dependencies = [
 
 [[package]]
 name = "rbl-devices"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "dirs",
+ "image",
+ "libc",
  "objc2-core-foundation",
  "objc2-disk-arbitration",
  "rbl-core",
@@ -1483,16 +1497,18 @@ dependencies = [
 
 [[package]]
 name = "rbl-export"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "blake3",
  "fs2",
+ "image",
  "rbl-anlz",
  "rbl-audio",
  "rbl-core",
  "rbl-onelibrary",
  "rbl-pdb",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -1500,12 +1516,13 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "unicode-normalization",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rbl-fakecdj"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "rbl-dbserver",
  "rbl-nfs",
@@ -1515,8 +1532,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-index"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "crc32fast",
  "icu_collator",
@@ -1533,8 +1550,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-link"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "alphatheta-connect",
  "core-foundation",
@@ -1555,8 +1572,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-nfs"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "if-addrs",
  "nix 0.29.0",
@@ -1568,8 +1585,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-onelibrary"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "flate2",
  "rbl-anlz",
@@ -1582,8 +1599,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-pdb"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "thiserror 2.0.20",
  "tracing",
@@ -1591,8 +1608,8 @@ dependencies = [
 
 [[package]]
 name = "rbl-prolink"
-version = "1.10.0"
-source = "git+https://github.com/chrisle/rbxport?rev=d0ff75b378ec85be891d9f3067ada1e82bad4cae#d0ff75b378ec85be891d9f3067ada1e82bad4cae"
+version = "1.13.0"
+source = "git+https://github.com/chrisle/rbxport?rev=e69b807757a543d9ee61ea1779e6a9070057d23f#e69b807757a543d9ee61ea1779e6a9070057d23f"
 dependencies = [
  "serde",
  "thiserror 2.0.20",
@@ -1601,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "rbx-cli"
-version = "0.3.0"
+version = "1.13.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1698,6 +1715,20 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "ring"
+version = "0.17.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "getrandom 0.2.17",
+ "libc",
+ "untrusted",
+ "windows-sys 0.52.0",
+]
 
 [[package]]
 name = "rsqlite-vfs"
@@ -2372,6 +2403,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "untrusted"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
 name = "utf16_iter"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2618,6 +2655,15 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
+version = "0.52.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
+dependencies = [
+ "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -2801,6 +2847,12 @@ dependencies = [
  "syn 3.0.5",
  "synstructure",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zerotrie"
