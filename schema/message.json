@@ -275,7 +275,7 @@
           ]
         },
         "phase": {
-          "description": "The current phase. For `usb.export`: `preparing`, `analyzing`,\n`checking`, `copying`, `database`, `verifying`, `publishing`. For\n`link.serve`: `analyze`, `library`.",
+          "description": "The current phase. For `usb.export`: `plan`, `analyze`, `check`,\n`copy`, `database`, `verify`, `publish`, and `export` for other\nrbl-export steps (recovery, planning). For `link.serve`: `analyze`,\n`library`.",
           "type": "string"
         },
         "protocol": {

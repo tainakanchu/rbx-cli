@@ -299,6 +299,56 @@ fn export_inspect_verify_round_trip() {
     assert_eq!(verified["audioPresent"], 2);
 }
 
+/// The timing breakdown and rbl-export's counters are reported, the
+/// `verify` phase still runs, and `check`/`copy` progress names the track
+/// it is at.
+fn check_timing_breakdown(run: &Run) {
+    let data = run.data();
+    assert_eq!(data["verified"], true);
+    let timings = &data["timings"];
+    for field in ["buildMs", "exportSetupMs", "verifyMs"] {
+        assert!(timings[field].is_u64(), "{field}: {timings:#}");
+    }
+    assert!(timings["exportStages"].is_object(), "{timings:#}");
+    for field in [
+        "tagsMs",
+        "cacheMs",
+        "deviceAnalysisMs",
+        "generateMs",
+        "artworkMs",
+    ] {
+        assert!(timings["prepare"][field].is_u64(), "{field}: {timings:#}");
+    }
+    for field in [
+        "audioBytesRead",
+        "analysisBytesRead",
+        "databaseBytesRead",
+        "metadataLookups",
+    ] {
+        assert!(data["metrics"][field].is_u64(), "{field}: {data:#}");
+    }
+    let progress: Vec<&Value> = run
+        .lines
+        .iter()
+        .filter(|l| l["type"] == "progress")
+        .collect();
+    let verify: Vec<(u64, u64)> = progress
+        .iter()
+        .filter(|l| l["phase"] == "verify" && l["total"] == 1)
+        .map(|l| (l["current"].as_u64().unwrap(), l["total"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(verify, [(0, 1), (1, 1)]);
+    for line in progress
+        .iter()
+        .filter(|l| matches!(l["phase"].as_str(), Some("check" | "copy")))
+    {
+        if let Some(index) = line["item"]["index"].as_u64() {
+            assert_eq!(line["current"].as_u64(), Some(index), "{line}");
+            assert!(index < line["total"].as_u64().unwrap(), "{line}");
+        }
+    }
+}
+
 #[test]
 fn a_second_export_hits_the_cache_and_changing_only_cues_keeps_it() {
     let f = fixture(&[("a.wav", 10.0, 124.0), ("b.wav", 8.0, 126.0)]);
@@ -315,6 +365,7 @@ fn a_second_export_hits_the_cache_and_changing_only_cues_keeps_it() {
     assert_eq!(first.code, 0, "{:#}", first.terminal());
     assert_eq!(first.data()["analysis"]["generated"], 2);
     assert_eq!(first.data()["analysis"]["cacheHits"], 0);
+    check_timing_breakdown(&first);
     let dat_before = anlz(&f.usb, first.data(), 1, "DAT").to_bytes();
 
     // Same request: every track from the cache, nothing regenerated, no audio copied.
@@ -323,6 +374,7 @@ fn a_second_export_hits_the_cache_and_changing_only_cues_keeps_it() {
         &with_cues(json!([{ "type": "hot", "slot": "A", "timeMs": 1000 }])),
     );
     assert_eq!(second.code, 0, "{:#}", second.terminal());
+    check_timing_breakdown(&second);
     let data = second.data();
     assert_eq!(data["analysis"]["cacheHits"], 2);
     assert_eq!(data["analysis"]["generated"], 0);
@@ -752,7 +804,11 @@ fn on_device_changes_fail_was_removed_in_protocol_2() {
 fn analysis_on_the_device_stands_in_for_an_empty_cache() {
     let f = fixture(&[("d.wav", 8.0, 120.0)]);
     let request = json!({ "tracks": [{ "path": track(&f, "d.wav") }] });
-    assert_eq!(export(&f, &request).code, 0);
+    let first = export(&f, &request);
+    assert_eq!(first.code, 0, "{:#}", first.terminal());
+    // A player saves a memory cue: the device's analysis stands in for the
+    // empty cache and the cue is carried over.
+    add_memory_cue_on_device(&f.usb, first.data(), 3000);
     let other_cache = f.cache.with_file_name("other-cache");
     let out = run(
         &[
@@ -769,6 +825,14 @@ fn analysis_on_the_device_stands_in_for_an_empty_cache() {
     assert_eq!(out.code, 0, "{:#}", out.terminal());
     assert_eq!(out.data()["analysis"]["deviceReuse"], 1);
     assert_eq!(out.data()["analysis"]["generated"], 0);
+    let cue_times = |data: &Value| -> Vec<u32> {
+        anlz(&f.usb, data, 0, "EXT")
+            .cue_entries()
+            .iter()
+            .map(|e| e.time_ms)
+            .collect()
+    };
+    assert_eq!(cue_times(out.data()), vec![3000]);
     // …and was put in that cache.
     let again = run(
         &[
@@ -783,6 +847,48 @@ fn analysis_on_the_device_stands_in_for_an_empty_cache() {
         Some(&request.to_string()),
     );
     assert_eq!(again.data()["analysis"]["cacheHits"], 1);
+    assert_eq!(cue_times(again.data()), vec![3000]);
+}
+
+#[test]
+fn keep_device_with_analysis_from_the_device_keeps_the_player_cue() {
+    let f = fixture(&[("k.wav", 8.0, 120.0)]);
+    let request = |cue_ms: u32| {
+        json!({
+            "options": { "onDeviceChanges": "keepDevice" },
+            "tracks": [{ "path": track(&f, "k.wav"),
+                         "cues": [{ "type": "hot", "slot": "A", "timeMs": cue_ms }] }]
+        })
+    };
+    let first = export(&f, &request(1000));
+    assert_eq!(first.code, 0, "{:#}", first.terminal());
+    add_memory_cue_on_device(&f.usb, first.data(), 3000);
+    let other_cache = f.cache.with_file_name("other-cache");
+    let out = run(
+        &[
+            "usb",
+            "export",
+            "--json",
+            "--to",
+            f.usb.to_str().unwrap(),
+            "--cache-dir",
+            other_cache.to_str().unwrap(),
+        ],
+        Some(&request(2000).to_string()),
+    );
+    assert_eq!(out.code, 0, "{:#}", out.terminal());
+    let data = out.data();
+    assert_eq!(data["analysis"]["deviceReuse"], 1);
+    assert_eq!(data["items"][0]["deviceChangesKept"], true);
+    let times: Vec<u32> = anlz(&f.usb, data, 0, "EXT")
+        .cue_entries()
+        .iter()
+        .map(|e| e.time_ms)
+        .collect();
+    assert!(
+        times.contains(&1000) && times.contains(&3000) && !times.contains(&2000),
+        "{times:?}"
+    );
 }
 
 #[test]

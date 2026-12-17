@@ -43,6 +43,17 @@
       "format": "uint",
       "minimum": 0
     },
+    "metrics": {
+      "description": "rbl-export's I/O counters (absent for `--dry-run`).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExportMetrics"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "pdbBytes": {
       "type": "integer",
       "format": "uint",
@@ -237,6 +248,56 @@
         "toCopy"
       ]
     },
+    "ExportMetrics": {
+      "description": "rbl-export's I/O counters for the export call.",
+      "type": "object",
+      "properties": {
+        "analysisBytesRead": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "audioBytesRead": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "conversions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "databaseBuilds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "databaseBytesRead": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "metadataLookups": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "probes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "audioBytesRead",
+        "analysisBytesRead",
+        "databaseBytesRead",
+        "metadataLookups",
+        "databaseBuilds",
+        "conversions",
+        "probes"
+      ]
+    },
     "PlaylistCounts": {
       "type": "object",
       "properties": {
@@ -263,6 +324,49 @@
         "removed"
       ]
     },
+    "PrepareTimings": {
+      "description": "Summed per-track times of the `analyze` phase, in milliseconds.",
+      "type": "object",
+      "properties": {
+        "artworkMs": {
+          "description": "Preparing artwork.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cacheMs": {
+          "description": "Looking analysis up in (and storing it into) the analysis cache.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "deviceAnalysisMs": {
+          "description": "Reading analysis an earlier export left on the device (cache misses only).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "generateMs": {
+          "description": "Decoding and analysing audio.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tagsMs": {
+          "description": "Reading tags from the source files.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "tagsMs",
+        "cacheMs",
+        "deviceAnalysisMs",
+        "generateMs",
+        "artworkMs"
+      ]
+    },
     "Timings": {
       "type": "object",
       "properties": {
@@ -271,15 +375,56 @@
           "format": "uint64",
           "minimum": 0
         },
+        "buildMs": {
+          "description": "Building the track list handed to rbl-export (request tracks, and\nwith `prune: false` the tracks kept from the device). Absent for\n`--dry-run`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "exportMs": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
+        "exportSetupMs": {
+          "description": "Within `exportMs`: from the start of the rbl-export call to its first\nprogress stage (reading the device's databases and analysis,\nplanning); all of `exportMs` when no stage was reported (a device\nalready up to date). Absent for `--dry-run`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "exportStages": {
+          "description": "Within `exportMs`: time spent in each rbl-export stage, by the\nstage's own name (`checking`, `planning`, `copying`, `converting`,\n`database`, `verifying`, `publishing`, `recovering`). A stage lasts\nuntil the next one starts; `publishing` includes the read-back of\nthe published databases. Absent for `--dry-run`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
         "planMs": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "prepare": {
+          "description": "Per-track work of the `analyze` phase, summed over the tracks (the\ntracks run in parallel, so the sums can exceed `analyzeMs`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrepareTimings"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "totalMs": {
           "type": "integer",
@@ -287,6 +432,7 @@
           "minimum": 0
         },
         "verifyMs": {
+          "description": "rbx-cli's own read-back of the published databases. 0 when\nrbl-export already read them back after publishing (inside\n`exportMs`); see docs/protocol.md.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

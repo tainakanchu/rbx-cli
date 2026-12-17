@@ -69,9 +69,20 @@ optional `item` (`index` into the request's `tracks`, `ref`, `title`).
 | `analyze` | tracks done / tracks | Tags, analysis (cache, device, or generated) and artwork, in parallel; one line per finished track |
 | `check` | track index / tracks | rbl-export checks each track (unchanged?) |
 | `copy` | track index / tracks | rbl-export copies (or converts) a track's audio |
+| `export` | varies | Other rbl-export steps: recovering an interrupted publication, planning (hashing sources whose stamps changed) |
 | `database` | tracks / tracks | Building `export.pdb` and `exportLibrary.db` |
-| `verify` | — | Staged verification inside rbl-export, then the published databases are read back |
+| `verify` | — | Staged verification inside rbl-export; then `0/1` and `1/1` once the published databases are known to read back (see [Result](#result-data)) |
 | `publish` | tracks / tracks | Atomic publication of the staged generation |
+
+Progress lines are throttled: a line identical to the previous one (same
+`phase`, `current`, `total` and `item`) is written at most every 100 ms —
+rbl-export reports every 64 KiB checked and every MiB copied, which
+otherwise floods the pipe with repeats. A line that differs in any of those
+(the first of a phase, a phase change, the next track) and every line with
+`current == total` where `total > 0` is written at once, so no state is lost: a dropped line
+is a repeat of one already written. For `check`/`copy`, `current` and
+`item.index` are the track's position also on rbl-export's per-file
+(byte-level) reports.
 
 **event** — `command`, `event` (dotted name), `data`. Current events:
 
@@ -303,7 +314,12 @@ content written by other software (e.g. rekordbox) are preserved.
   "bytes":    { "copied": 24000000, "reused": 120000000, "toCopy": 24000000, "free": 3000000000 },
   "analysisFiles": 6, "artworkFiles": 4, "pdbBytes": 172032,
   "verified": true, "cacheDir": "…", "jobs": 3,
-  "timings": { "planMs": 20, "analyzeMs": 1400, "exportMs": 2100, "verifyMs": 280, "totalMs": 3800 },
+  "timings": { "planMs": 20, "analyzeMs": 1400, "exportMs": 2100, "verifyMs": 0, "totalMs": 3800,
+               "prepare": { "tagsMs": 90, "cacheMs": 40, "deviceAnalysisMs": 0, "generateMs": 1300, "artworkMs": 60 },
+               "buildMs": 30, "exportSetupMs": 400,
+               "exportStages": { "checking": 300, "copying": 900, "database": 200, "verifying": 100, "publishing": 200 } },
+  "metrics": { "audioBytesRead": 24000000, "analysisBytesRead": 900000, "databaseBytesRead": 350000,
+               "metadataLookups": 12, "databaseBuilds": 1, "conversions": 0, "probes": 0 },
   "items": [
     { "index": 0, "ref": "a", "title": "…", "status": "exported", "analysis": "cache",
       "gridOverride": false, "cuesOverride": true, "deviceChangesKept": false, "artwork": true,
@@ -328,8 +344,41 @@ through that report (a copy kept on an earlier sync) has no `deviceId`,
 `items[].deviceChangesKept` (count: `tracks.deviceChangesKept`): with
 `onDeviceChanges: keepDevice`, the track's device cues and grid were kept
 (with `--dry-run`: would be); `gridOverride`/`cuesOverride` are then false.
-After the export both databases are read back (as rbxport does); a mismatch
-is a `verification_failed` error rather than a result.
+After the export both databases are read back and must agree. rbl-export
+does this itself after publishing a new generation (inside the export step:
+a mismatch rolls the publication back and is a `conflict` error), so rbx-cli
+reads them back again only where rbl-export did not — a device rbl-export
+found already up to date (nothing published), or a library rewritten
+afterwards by `options.deviceName` — and a mismatch there is a
+`verification_failed` error. `verified` is `true` either way.
+
+`timings` (all milliseconds): `planMs` (reading the request and the device),
+`analyzeMs` (the `analyze` phase), `exportMs` (the rbl-export call: check,
+copy, databases, staged verification, publication and its read-back),
+`verifyMs` (rbx-cli's own read-back described above; `0` when rbl-export's
+covered it — that time is in `exportMs`), `totalMs`. Added, optional
+(capability `usb.export.timingBreakdown`):
+
+- `prepare` — the `analyze` phase's per-track work summed over tracks (they
+  run in parallel, so sums can exceed `analyzeMs`): `tagsMs`, `cacheMs`
+  (analysis cache lookups and stores), `deviceAnalysisMs` (reading analysis
+  an earlier export left on the device; only on a cache miss), `generateMs`,
+  `artworkMs`.
+- `buildMs` — building the track list handed to rbl-export (with
+  `prune: false`, including the tracks kept from the device).
+- `exportSetupMs` — part of `exportMs` before rbl-export's first progress
+  stage (reading the device's databases and analysis, planning). When the
+  device was already up to date and no stage was reported, all of
+  `exportMs`.
+- `exportStages` — part of `exportMs` by rbl-export's own stage name
+  (`recovering`, `verifying`, `checking`, `planning`, `copying`,
+  `converting`, `database`, `publishing`): a stage lasts until the next one
+  starts; `publishing` includes the read-back after publication.
+
+`metrics` (absent for `--dry-run`) are rbl-export's counters for the export
+call: `audioBytesRead`, `analysisBytesRead`, `databaseBytesRead`,
+`metadataLookups`, `databaseBuilds`, `conversions`, `probes`. `--dry-run`
+reports `prepare` only. The same figures are logged at `info` level.
 
 ### `--dry-run`
 
@@ -587,7 +636,9 @@ rather than comparing versions. Added in 0.1.1: `usb.export.conflictReasons`
 (`details.reason` on `conflict` errors), `usb.export.stdinEofCancel`
 (`--cancel-on-stdin-eof`) and `usb.export.keepDeviceChanges`
 (`options.onDeviceChanges`). Added in protocol 2: `usb.export.keptAndFailedItems`,
-and the `link.serve*` capabilities with the `link serve` command.
+and the `link.serve*` capabilities with the `link serve` command; later
+`usb.export.timingBreakdown` (`timings.prepare`, `buildMs`,
+`exportSetupMs`, `exportStages`, and `metrics`).
 
 ## Versioning policy
 

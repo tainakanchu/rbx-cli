@@ -37,6 +37,7 @@ pub const CAPABILITIES: &[&str] = &[
     "usb.export.conflictReasons",
     "usb.export.keepDeviceChanges",
     "usb.export.keptAndFailedItems",
+    "usb.export.timingBreakdown",
     "link.serve",
     "link.serve.interface",
     "link.serve.analysis",
