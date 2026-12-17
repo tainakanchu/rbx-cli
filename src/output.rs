@@ -7,6 +7,7 @@
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -25,6 +26,44 @@ struct Sink {
     progress_open: AtomicBool,
     /// Serialises whole lines across threads (the tracing layer logs from any).
     lock: Mutex<()>,
+    throttle: Mutex<Throttle>,
+}
+
+/// The shortest time between two identical progress lines.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// What a progress line says, to tell a repeat from news.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProgressKey {
+    phase: String,
+    current: u64,
+    total: u64,
+    index: Option<usize>,
+    title: Option<String>,
+}
+
+/// Drops progress lines that repeat the last one written (same phase,
+/// counts and item; rbl-export reports every 64 KiB checked and every MiB
+/// copied) unless [`PROGRESS_INTERVAL`] has passed. Any line that says
+/// something new — a new phase, another count, another track — and every
+/// `current == total` line is written at once, so a dropped line never
+/// hides a state: it is the same as the one before it.
+#[derive(Debug, Default)]
+struct Throttle {
+    last: Option<(ProgressKey, Instant)>,
+}
+
+impl Throttle {
+    fn admit(&mut self, key: ProgressKey, now: Instant) -> bool {
+        let finished = key.total > 0 && key.current == key.total;
+        if let Some((last, at)) = self.last.as_ref().filter(|_| !finished) {
+            if *last == key && now.saturating_duration_since(*at) < PROGRESS_INTERVAL {
+                return false;
+            }
+        }
+        self.last = Some((key, now));
+        true
+    }
 }
 
 impl Sink {
@@ -36,6 +75,7 @@ impl Sink {
             command: Mutex::new(None),
             progress_open: AtomicBool::new(false),
             lock: Mutex::new(()),
+            throttle: Mutex::new(Throttle::default()),
         }
     }
 }
@@ -94,6 +134,20 @@ pub fn human_line(text: &str) {
 
 pub fn progress(phase: &str, current: u64, total: u64, item: Option<ProgressItem>) {
     let s = sink();
+    let key = ProgressKey {
+        phase: phase.to_owned(),
+        current,
+        total,
+        index: item.as_ref().and_then(|i| i.index),
+        title: item.as_ref().map(|i| i.title.clone()),
+    };
+    let admitted = s
+        .throttle
+        .lock()
+        .map_or(true, |mut t| t.admit(key, Instant::now()));
+    if !admitted {
+        return;
+    }
     if s.json {
         write_json(&Message::Progress(Progress {
             protocol: PROTOCOL_VERSION,
@@ -191,5 +245,45 @@ pub fn error(error: &CliError) {
                 human_line(&pretty);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(phase: &str, current: u64, index: Option<usize>) -> ProgressKey {
+        ProgressKey {
+            phase: phase.into(),
+            current,
+            total: 10,
+            index,
+            title: index.map(|i| format!("t{i}")),
+        }
+    }
+
+    #[test]
+    fn repeats_are_throttled_news_is_not() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut t = Throttle::default();
+        assert!(t.admit(key("check", 0, Some(0)), at(0)), "first line");
+        assert!(!t.admit(key("check", 0, Some(0)), at(10)), "repeat");
+        assert!(!t.admit(key("check", 0, Some(0)), at(99)), "repeat");
+        assert!(
+            t.admit(key("check", 0, Some(0)), at(100)),
+            "interval passed"
+        );
+        assert!(t.admit(key("check", 1, Some(1)), at(101)), "next track");
+        assert!(t.admit(key("copy", 1, Some(1)), at(102)), "phase change");
+        assert!(
+            t.admit(key("check", 1, Some(1)), at(103)),
+            "phase change back"
+        );
+        assert!(t.admit(key("check", 10, None), at(104)), "done == total");
+        assert!(
+            t.admit(key("check", 10, None), at(105)),
+            "done == total, always"
+        );
     }
 }

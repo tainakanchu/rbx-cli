@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -197,8 +197,76 @@ pub struct Timings {
     pub plan_ms: u64,
     pub analyze_ms: u64,
     pub export_ms: u64,
+    /// rbx-cli's own read-back of the published databases. 0 when
+    /// rbl-export already read them back after publishing (inside
+    /// `exportMs`); see docs/protocol.md.
     pub verify_ms: u64,
     pub total_ms: u64,
+    /// Per-track work of the `analyze` phase, summed over the tracks (the
+    /// tracks run in parallel, so the sums can exceed `analyzeMs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepare: Option<PrepareTimings>,
+    /// Building the track list handed to rbl-export (request tracks, and
+    /// with `prune: false` the tracks kept from the device). Absent for
+    /// `--dry-run`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_ms: Option<u64>,
+    /// Within `exportMs`: from the start of the rbl-export call to its first
+    /// progress stage (recovery, reading the device's databases and
+    /// analysis, planning). All of `exportMs` when the device was already
+    /// up to date. Absent for `--dry-run`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export_setup_ms: Option<u64>,
+    /// Within `exportMs`: time spent in each rbl-export stage, by the
+    /// stage's own name (`checking`, `planning`, `copying`, `converting`,
+    /// `database`, `verifying`, `publishing`, `recovering`). A stage lasts
+    /// until the next one starts; `publishing` includes the read-back of
+    /// the published databases. Absent for `--dry-run`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export_stages: Option<BTreeMap<String, u64>>,
+}
+
+/// Summed per-track times of the `analyze` phase, in milliseconds.
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareTimings {
+    /// Reading tags from the source files.
+    pub tags_ms: u64,
+    /// Looking analysis up in (and storing it into) the analysis cache.
+    pub cache_ms: u64,
+    /// Reading analysis an earlier export left on the device (cache misses only).
+    pub device_analysis_ms: u64,
+    /// Decoding and analysing audio.
+    pub generate_ms: u64,
+    /// Preparing artwork.
+    pub artwork_ms: u64,
+}
+
+/// rbl-export's I/O counters for the export call.
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportMetrics {
+    pub audio_bytes_read: u64,
+    pub analysis_bytes_read: u64,
+    pub database_bytes_read: u64,
+    pub metadata_lookups: u64,
+    pub database_builds: u64,
+    pub conversions: u64,
+    pub probes: u64,
+}
+
+impl From<&rbl_export::incremental::Metrics> for ExportMetrics {
+    fn from(m: &rbl_export::incremental::Metrics) -> Self {
+        Self {
+            audio_bytes_read: m.audio_bytes_read,
+            analysis_bytes_read: m.analysis_bytes_read,
+            database_bytes_read: m.database_bytes_read,
+            metadata_lookups: m.metadata_lookups,
+            database_builds: m.database_builds,
+            conversions: m.conversions,
+            probes: m.probes,
+        }
+    }
 }
 
 /// `usb export` result (`data` of the `result` line).
@@ -223,6 +291,9 @@ pub struct ExportResult {
     pub cache_dir: Option<String>,
     pub jobs: usize,
     pub timings: Timings,
+    /// rbl-export's I/O counters (absent for `--dry-run`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<ExportMetrics>,
     pub items: Vec<TrackResult>,
 }
 
@@ -241,6 +312,48 @@ struct Prepared {
     analysis_ms: Option<u64>,
     artwork: Option<PathBuf>,
     warnings: Vec<String>,
+    /// The device's analysis files for this track as `prepare` read them
+    /// (cues included), so `build_tracks` need not read them again.
+    device_files: Option<Vec<AnalysisFile>>,
+    times: PrepareTimes,
+}
+
+/// Where one track's preparation spent its time.
+#[derive(Default, Clone, Copy)]
+struct PrepareTimes {
+    tags: Duration,
+    cache: Duration,
+    device: Duration,
+    generate: Duration,
+    artwork: Duration,
+}
+
+impl PrepareTimes {
+    fn add(&mut self, other: &Self) {
+        self.tags += other.tags;
+        self.cache += other.cache;
+        self.device += other.device;
+        self.generate += other.generate;
+        self.artwork += other.artwork;
+    }
+
+    fn to_ms(self) -> PrepareTimings {
+        PrepareTimings {
+            tags_ms: duration_ms(self.tags),
+            cache_ms: duration_ms(self.cache),
+            device_analysis_ms: duration_ms(self.device),
+            generate_ms: duration_ms(self.generate),
+            artwork_ms: duration_ms(self.artwork),
+        }
+    }
+}
+
+/// Runs `f`, adding the time it took to `total`.
+fn timed<T>(total: &mut Duration, f: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let value = f();
+    *total += started.elapsed();
+    value
 }
 
 /// Shared, read-only context of the parallel stage.
@@ -271,7 +384,11 @@ fn manifest_entry<'m>(
 }
 
 fn elapsed_ms(since: Instant) -> u64 {
-    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+    duration_ms(since.elapsed())
+}
+
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn prepare(ctx: &Context<'_>, index: usize) -> Prepared {
@@ -292,9 +409,12 @@ fn prepare(ctx: &Context<'_>, index: usize) -> Prepared {
     };
     let key = track_key(track, &out.source);
     if options.read_tags && !ctx.dry_run {
-        out.tags = rbl_db::import::read_tags(&out.source)
-            .map_err(|e| tracing::debug!(path = %out.source.display(), error = %e, "no tags read"))
-            .ok();
+        let source = &out.source;
+        out.tags = timed(&mut out.times.tags, || {
+            rbl_db::import::read_tags(source)
+                .map_err(|e| tracing::debug!(path = %source.display(), error = %e, "no tags read"))
+                .ok()
+        });
     }
 
     // Analysis, cheapest source first.
@@ -322,22 +442,33 @@ fn prepare(ctx: &Context<'_>, index: usize) -> Prepared {
     } else {
         let cache_key = cache::key(&stamp, &ctx.fingerprint);
         out.cache_key = Some(cache_key.clone());
-        let device = (options.reuse_device_analysis && options.analyze == AnalyzeMode::Missing)
-            .then(|| device_analysis(ctx, track, &key, &stamp, &cache_key))
-            .flatten();
+        let reuse_device = options.reuse_device_analysis && options.analyze == AnalyzeMode::Missing;
+        // The device's analysis is read only on a cache miss: a cache hit
+        // never uses it.
+        let device = |times: &mut PrepareTimes| {
+            if reuse_device {
+                timed(&mut times.device, || {
+                    device_analysis(ctx, track, &key, &stamp, &cache_key)
+                })
+            } else {
+                None
+            }
+        };
         if ctx.dry_run {
-            out.from = Some(if ctx.cache.contains(&cache_key) {
+            let cached = timed(&mut out.times.cache, || ctx.cache.contains(&cache_key));
+            out.from = Some(if cached {
                 AnalysisSource::Cache
-            } else if device.is_some() {
+            } else if device(&mut out.times).is_some() {
                 AnalysisSource::Device
             } else {
                 AnalysisSource::Generate
             });
-        } else if let Some(hit) = ctx.cache.get(&cache_key) {
+        } else if let Some(hit) = timed(&mut out.times.cache, || ctx.cache.get(&cache_key)) {
             out.analysis = hit.files;
             out.meta = Some(hit.meta);
             out.from = Some(AnalysisSource::Cache);
-        } else if let Some((entry, mut files)) = device {
+        } else if let Some((entry, mut files)) = device(&mut out.times) {
+            out.device_files = Some(files.clone());
             match anlz::strip_cues(&mut files) {
                 Ok(()) => {
                     if !entry.grid_override {
@@ -345,7 +476,9 @@ fn prepare(ctx: &Context<'_>, index: usize) -> Prepared {
                             files: files.clone(),
                             meta: entry.meta.clone(),
                         };
-                        if let Err(e) = ctx.cache.put(&cache_key, &generated) {
+                        if let Err(e) = timed(&mut out.times.cache, || {
+                            ctx.cache.put(&cache_key, &generated)
+                        }) {
                             tracing::warn!(error = %e, "could not store analysis in the cache");
                         }
                     }
@@ -358,10 +491,14 @@ fn prepare(ctx: &Context<'_>, index: usize) -> Prepared {
         }
         if out.from.is_none() {
             let started = Instant::now();
-            match analyze::generate(&out.source, &options.analysis) {
+            let generated = analyze::generate(&out.source, &options.analysis);
+            out.times.generate += started.elapsed();
+            match generated {
                 Ok(generated) => {
                     out.analysis_ms = Some(elapsed_ms(started));
-                    if let Err(e) = ctx.cache.put(&cache_key, &generated) {
+                    if let Err(e) = timed(&mut out.times.cache, || {
+                        ctx.cache.put(&cache_key, &generated)
+                    }) {
                         tracing::warn!(error = %e, "could not store analysis in the cache");
                     }
                     out.analysis = generated.files;
@@ -377,11 +514,12 @@ fn prepare(ctx: &Context<'_>, index: usize) -> Prepared {
     }
 
     if let Some(store) = ctx.artwork {
-        let artwork = match &track.artwork {
+        let source = &out.source;
+        let artwork = timed(&mut out.times.artwork, || match &track.artwork {
             Some(image) => store.for_file(image).map(Some),
-            None if options.embedded_artwork => store.embedded(&out.source, Some(&stamp)),
+            None if options.embedded_artwork => store.embedded(source, Some(&stamp)),
             None => Ok(None),
-        };
+        });
         match artwork {
             Ok(path) => out.artwork = path,
             Err(e) => out.warnings.push(format!("artwork: {e}")),
@@ -580,7 +718,10 @@ fn build_tracks(
             _ if keep_device => {
                 // The device's cue lists and grid, into the new files.
                 let anlz_dir = previous.map(|p| p.anlz_dir.as_str()).unwrap_or_default();
-                let on_device = device::read_analysis(destination, anlz_dir);
+                let on_device = prep
+                    .device_files
+                    .take()
+                    .unwrap_or_else(|| device::read_analysis(destination, anlz_dir));
                 if analysis.is_empty() {
                     analysis = on_device;
                 } else {
@@ -598,7 +739,12 @@ fn build_tracks(
             ),
             None => {
                 if let Some(previous) = previous {
-                    let on_device = device::read_analysis(destination, &previous.anlz_dir);
+                    // Read in `prepare` when the analysis came from the
+                    // device (same manifest entry, same directory).
+                    let on_device = prep
+                        .device_files
+                        .take()
+                        .unwrap_or_else(|| device::read_analysis(destination, &previous.anlz_dir));
                     if !on_device.is_empty() {
                         anlz::carry_cues(&mut analysis, &on_device)
                             .map_err(|e| CliError::internal(format!("tracks[{index}]: {e}")))?;
@@ -917,6 +1063,10 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
     };
     let mut prepared = prepare_all(&ctx, args.jobs)?;
     let analyze_ms = elapsed_ms(analyze_started);
+    let mut prepare_times = PrepareTimes::default();
+    for prep in &prepared {
+        prepare_times.add(&prep.times);
+    }
 
     // What the plan says about the audio, and the free-space check.
     let mut to_copy = 0_u64;
@@ -978,8 +1128,10 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
         timings: Timings {
             plan_ms,
             analyze_ms,
+            prepare: Some(prepare_times.to_ms()),
             ..Timings::default()
         },
+        metrics: None,
         items: Vec::with_capacity(request.tracks.len()),
     };
 
@@ -1067,10 +1219,12 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
             .count();
         result.playlists.written = playlists_flat.len();
         result.timings.total_ms = elapsed_ms(started);
+        log_timings(&result);
         return Ok(result);
     }
 
     // The export itself.
+    let build_started = Instant::now();
     let built = build_tracks(
         &request,
         &mut prepared,
@@ -1098,6 +1252,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
             tracks.extend(kept);
         }
     }
+    result.timings.build_ms = Some(elapsed_ms(build_started));
     let playlists: Vec<rbl_export::SourcePlaylist> = playlists_flat
         .iter()
         .map(|p| rbl_export::SourcePlaylist {
@@ -1120,6 +1275,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
                 ..rbl_onelibrary::settings::StickSettings::default()
             });
     let export_started = Instant::now();
+    let mut clock = StageClock::new(export_started);
     let requested = request.tracks.len();
     let report = rbl_export::export_cancellable(
         &destination,
@@ -1138,17 +1294,26 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
             ..Default::default()
         },
         &mut |p| {
-            let item = (p.done < requested && !p.title.is_empty()).then(|| ProgressItem {
-                index: Some(p.done),
-                reference: request.tracks[p.done].reference.clone(),
+            clock.observe(p.stage);
+            // A per-file event (bytes, milliseconds) carries the track's
+            // position in `tracks_done`/`tracks_total`; `done`/`total` then
+            // count that file's bytes or milliseconds (or are 0).
+            let (done, total) = if p.tracks_total > 0 {
+                (p.tracks_done, p.tracks_total)
+            } else {
+                (p.done, p.total)
+            };
+            let item = (done < requested && !p.title.is_empty()).then(|| ProgressItem {
+                index: Some(done),
+                reference: request.tracks[done].reference.clone(),
                 title: p.title.clone(),
             });
             let current = if matches!(p.stage, "checking" | "copying") {
-                p.done
+                done
             } else {
-                p.total
+                total
             };
-            output::progress(stage_phase(p.stage), current as u64, p.total as u64, item);
+            output::progress(stage_phase(p.stage), current as u64, total as u64, item);
         },
         &crate::cancel::requested,
     )
@@ -1164,8 +1329,13 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
         )
     })?;
     result.timings.export_ms = elapsed_ms(export_started);
+    let (setup_ms, stages) = clock.finish();
+    result.timings.export_setup_ms = Some(setup_ms);
+    result.timings.export_stages = Some(stages);
+    result.metrics = Some(ExportMetrics::from(&report.metrics));
 
     // The device name, on a device that already had a library.
+    let mut settings_written = false;
     if let Some(name) = &options.device_name {
         let current = rbl_devices::settings::read(&destination);
         if let Some(library) = current.library.as_ref().filter(|l| l.device_name != *name) {
@@ -1177,29 +1347,46 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
             rbl_devices::settings::write_changes(&destination, &current, &next).map_err(|e| {
                 CliError::new(ErrorCode::Io, format!("could not set the device name: {e}"))
             })?;
+            settings_written = true;
         }
     }
 
-    // Read both databases back, as rbxport does after every export.
-    let verify_started = Instant::now();
+    // Both databases read back and agree. rbl-export does this itself after
+    // publishing a new generation (and fails the export otherwise), so they
+    // are read again here only where it did not: a device it found already
+    // up to date (nothing published), or a library rewritten since by the
+    // device-name change above.
     output::progress("verify", 0, 1, None);
-    let check = rbl_export::verify_databases(&destination).map_err(CliError::from)?;
-    result.timings.verify_ms = elapsed_ms(verify_started);
-    let verified = check.is_ok() && check.tracks == report.tracks;
-    output::progress("verify", 1, 1, None);
-    if !verified {
-        return Err(CliError::new(
-            ErrorCode::VerificationFailed,
-            format!(
-                "the written export did not read back: {} of {} tracks; missing audio {:?}; {}",
-                check.tracks,
-                report.tracks,
-                check.missing_audio,
-                check.errors.join("; ")
-            ),
-        )
-        .with_details(crate::usb::verify_details(&check)));
-    }
+    let verified = if report.up_to_date || settings_written {
+        let verify_started = Instant::now();
+        let check = rbl_export::verify_databases(&destination).map_err(CliError::from)?;
+        result.timings.verify_ms = elapsed_ms(verify_started);
+        let verified = check.is_ok() && check.tracks == report.tracks;
+        output::progress("verify", 1, 1, None);
+        if !verified {
+            return Err(CliError::new(
+                ErrorCode::VerificationFailed,
+                format!(
+                    "the written export did not read back: {} of {} tracks; missing audio {:?}; {}",
+                    check.tracks,
+                    report.tracks,
+                    check.missing_audio,
+                    check.errors.join("; ")
+                ),
+            )
+            .with_details(crate::usb::verify_details(&check)));
+        }
+        verified
+    } else {
+        output::progress("verify", 1, 1, None);
+        if !report.verified {
+            return Err(CliError::new(
+                ErrorCode::VerificationFailed,
+                "rbl-export did not report the published export as verified",
+            ));
+        }
+        report.verified
+    };
 
     // Record where each track's analysis came from, for the next export.
     let after = rbl_export::Manifest::load(&destination);
@@ -1318,7 +1505,101 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
     result.pdb_bytes = report.pdb_bytes;
     result.verified = Some(verified);
     result.timings.total_ms = elapsed_ms(started);
+    log_timings(&result);
     Ok(result)
+}
+
+/// The timing breakdown and rbl-export's counters, at info level.
+fn log_timings(result: &ExportResult) {
+    let t = &result.timings;
+    let p = t.prepare.clone().unwrap_or_default();
+    tracing::info!(
+        plan_ms = t.plan_ms,
+        analyze_ms = t.analyze_ms,
+        tags_ms = p.tags_ms,
+        cache_ms = p.cache_ms,
+        device_analysis_ms = p.device_analysis_ms,
+        generate_ms = p.generate_ms,
+        artwork_ms = p.artwork_ms,
+        build_ms = ?t.build_ms,
+        export_ms = t.export_ms,
+        export_setup_ms = ?t.export_setup_ms,
+        export_stages = ?t.export_stages,
+        verify_ms = t.verify_ms,
+        total_ms = t.total_ms,
+        "usb export timings"
+    );
+    if let Some(m) = &result.metrics {
+        tracing::info!(
+            audio_bytes_read = m.audio_bytes_read,
+            analysis_bytes_read = m.analysis_bytes_read,
+            database_bytes_read = m.database_bytes_read,
+            metadata_lookups = m.metadata_lookups,
+            database_builds = m.database_builds,
+            conversions = m.conversions,
+            probes = m.probes,
+            "usb export metrics"
+        );
+    }
+}
+
+/// Splits the rbl-export call's time by the progress stage it reported:
+/// a stage lasts from its first event until the next stage starts.
+struct StageClock {
+    started: Instant,
+    setup: Option<Duration>,
+    current: Option<(&'static str, Instant)>,
+    stages: BTreeMap<&'static str, Duration>,
+}
+
+impl StageClock {
+    fn new(started: Instant) -> Self {
+        Self {
+            started,
+            setup: None,
+            current: None,
+            stages: BTreeMap::new(),
+        }
+    }
+
+    fn observe(&mut self, stage: &'static str) {
+        self.observe_at(stage, Instant::now());
+    }
+
+    fn observe_at(&mut self, stage: &'static str, now: Instant) {
+        match self.current {
+            Some((current, _)) if current == stage => {}
+            Some((current, since)) => {
+                *self.stages.entry(current).or_default() += now.saturating_duration_since(since);
+                self.current = Some((stage, now));
+            }
+            None => {
+                self.setup = Some(now.saturating_duration_since(self.started));
+                self.current = Some((stage, now));
+            }
+        }
+    }
+
+    /// The time before the first stage, and each stage's total, in ms.
+    fn finish(self) -> (u64, BTreeMap<String, u64>) {
+        self.finish_at(Instant::now())
+    }
+
+    fn finish_at(mut self, now: Instant) -> (u64, BTreeMap<String, u64>) {
+        if let Some((current, since)) = self.current {
+            *self.stages.entry(current).or_default() += now.saturating_duration_since(since);
+        }
+        let setup = self
+            .setup
+            .unwrap_or_else(|| now.saturating_duration_since(self.started));
+        (
+            duration_ms(setup),
+            self.stages
+                .into_iter()
+                .map(|(stage, d)| (stage.to_owned(), duration_ms(d)))
+                .collect(),
+        )
+    }
 }
 
 const KEPT_MISSING: &str = "source unavailable: the device's copy was kept as it is";
@@ -1579,6 +1860,10 @@ pub fn human(result: &ExportResult) -> String {
         "  time:      {} ms (analyze {} ms, export {} ms, verify {} ms)",
         tm.total_ms, tm.analyze_ms, tm.export_ms, tm.verify_ms
     );
+    if let Some(stages) = tm.export_stages.as_ref().filter(|s| !s.is_empty()) {
+        let parts: Vec<String> = stages.iter().map(|(k, v)| format!("{k} {v} ms")).collect();
+        let _ = writeln!(s, "  stages:    {}", parts.join(", "));
+    }
     for item in result
         .items
         .iter()
@@ -1597,4 +1882,34 @@ pub fn human(result: &ExportResult) -> String {
         );
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_clock_splits_time_by_stage() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut clock = StageClock::new(start);
+        clock.observe_at("checking", at(50));
+        clock.observe_at("checking", at(80));
+        clock.observe_at("copying", at(100));
+        clock.observe_at("checking", at(300));
+        clock.observe_at("publishing", at(320));
+        let (setup, stages) = clock.finish_at(at(400));
+        assert_eq!(setup, 50);
+        assert_eq!(stages["checking"], 70);
+        assert_eq!(stages["copying"], 200);
+        assert_eq!(stages["publishing"], 80);
+    }
+
+    #[test]
+    fn stage_clock_without_stages_is_all_setup() {
+        let start = Instant::now();
+        let (setup, stages) = StageClock::new(start).finish_at(start + Duration::from_millis(30));
+        assert_eq!(setup, 30);
+        assert!(stages.is_empty());
+    }
 }

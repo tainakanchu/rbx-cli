@@ -299,6 +299,56 @@ fn export_inspect_verify_round_trip() {
     assert_eq!(verified["audioPresent"], 2);
 }
 
+/// The timing breakdown and rbl-export's counters are reported, the
+/// `verify` phase still runs, and `check`/`copy` progress names the track
+/// it is at.
+fn check_timing_breakdown(run: &Run) {
+    let data = run.data();
+    assert_eq!(data["verified"], true);
+    let timings = &data["timings"];
+    for field in ["buildMs", "exportSetupMs", "verifyMs"] {
+        assert!(timings[field].is_u64(), "{field}: {timings:#}");
+    }
+    assert!(timings["exportStages"].is_object(), "{timings:#}");
+    for field in [
+        "tagsMs",
+        "cacheMs",
+        "deviceAnalysisMs",
+        "generateMs",
+        "artworkMs",
+    ] {
+        assert!(timings["prepare"][field].is_u64(), "{field}: {timings:#}");
+    }
+    for field in [
+        "audioBytesRead",
+        "analysisBytesRead",
+        "databaseBytesRead",
+        "metadataLookups",
+    ] {
+        assert!(data["metrics"][field].is_u64(), "{field}: {data:#}");
+    }
+    let progress: Vec<&Value> = run
+        .lines
+        .iter()
+        .filter(|l| l["type"] == "progress")
+        .collect();
+    let verify: Vec<(u64, u64)> = progress
+        .iter()
+        .filter(|l| l["phase"] == "verify" && l["total"] == 1)
+        .map(|l| (l["current"].as_u64().unwrap(), l["total"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(verify, [(0, 1), (1, 1)]);
+    for line in progress
+        .iter()
+        .filter(|l| matches!(l["phase"].as_str(), Some("check" | "copy")))
+    {
+        if let Some(index) = line["item"]["index"].as_u64() {
+            assert_eq!(line["current"].as_u64(), Some(index), "{line}");
+            assert!(index < line["total"].as_u64().unwrap(), "{line}");
+        }
+    }
+}
+
 #[test]
 fn a_second_export_hits_the_cache_and_changing_only_cues_keeps_it() {
     let f = fixture(&[("a.wav", 10.0, 124.0), ("b.wav", 8.0, 126.0)]);
@@ -315,6 +365,7 @@ fn a_second_export_hits_the_cache_and_changing_only_cues_keeps_it() {
     assert_eq!(first.code, 0, "{:#}", first.terminal());
     assert_eq!(first.data()["analysis"]["generated"], 2);
     assert_eq!(first.data()["analysis"]["cacheHits"], 0);
+    check_timing_breakdown(&first);
     let dat_before = anlz(&f.usb, first.data(), 1, "DAT").to_bytes();
 
     // Same request: every track from the cache, nothing regenerated, no audio copied.
@@ -323,6 +374,7 @@ fn a_second_export_hits_the_cache_and_changing_only_cues_keeps_it() {
         &with_cues(json!([{ "type": "hot", "slot": "A", "timeMs": 1000 }])),
     );
     assert_eq!(second.code, 0, "{:#}", second.terminal());
+    check_timing_breakdown(&second);
     let data = second.data();
     assert_eq!(data["analysis"]["cacheHits"], 2);
     assert_eq!(data["analysis"]["generated"], 0);
