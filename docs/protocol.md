@@ -128,7 +128,7 @@ optional `details`.
 | `io` | Other I/O errors |
 | `port_unavailable` | `link serve`: a LINK port could not be bound (usually rekordbox, or another LINK application, holds it; the message names the port) |
 | `link_down` | `link serve`: the link went down (the interface lost its address, or no device number could be had) |
-| `internal` | Anything else, including failures writing `exportLibrary.db`, and a device `exportLibrary.db` that cannot be read by `usb inspect`, `usb verify` or the read-back after an export (before `usb export` writes, it is a `conflict`, `unreadable_library`) |
+| `internal` | Anything else, including failures writing `exportLibrary.db`, and an `exportLibrary.db` that `usb inspect`, `usb verify` or rbx-cli's own read-back after an export cannot read. Within `usb export`'s rbl-export step it is a `conflict` instead: `unreadable_library` when the device's existing library cannot be read (nothing was written), `staged_verification_failed` when the new generation did not read back (the device was left as it was, or its previous library restored), `recovery_required` when restoring failed too |
 
 ### Conflict reasons
 
@@ -157,17 +157,17 @@ A `conflict` error's `details` (schema `details.conflict.json`; capability
 | `identities_changed` | rekordbox changed the device's track identities | — |
 | `libraries_disagree` | The device's two existing libraries (`export.pdb`, `exportLibrary.db`) disagree, or cannot tell a track apart (`deviceTrackId` when named) | — |
 | `both_roots` | Both `PIONEER` and `.PIONEER` hold a library | — |
-| `unreadable_library` | A device database (or its settings) cannot be read, is incomplete or fails its integrity check (`database`) | — |
+| `unreadable_library` | The device's existing database (or its settings) cannot be read, is incomplete or fails its integrity check (`database`); nothing was written | — |
 | `unsupported_onelibrary` | `exportLibrary.db` has a schema version rbxport does not support | — |
 | `device_changed_during_sync` | Another program changed the device while the export was staging | — |
-| `staged_verification_failed` | The staged generation did not verify before publication | — |
+| `staged_verification_failed` | The new generation did not verify or read back (`database` when rbxport named one): before publication (the device was left as it was), or just after it (the device's previous library was restored) | — |
 | `invalid_device_path` | A device library path is invalid or points outside the device | — |
 | `inconsistent_device_library` | A device playlist or the history references a track or folder the device library lacks, or its track ids are duplicated or out of range (`deviceTrackId` when named) | — |
 | `inconsistent_request` | The tracks/playlists given to rbl-export are inconsistent (duplicate ids or audio paths, two audio paths that are the same file, a missing parent folder) | — |
 | `text_too_long` | A track's tags, a playlist name, a color name or a My Tag name is longer than the device's databases can hold (`database`: `deviceLibrary`). Shorten it; nothing was written | — |
 | `file_too_large_for_fat32` | A track's audio, or its conversion, is 4 GiB or more and the device is FAT32 (`name` = its title, when named). Format the device as exFAT or leave the track out; nothing was written | Listed tracks with that title |
 | `device_analysis_unusable` | A track already on the device has analysis files that are missing or cannot be read safely (`name` = its title). Restore them or re-analyze it in rekordbox; nothing was changed | Listed tracks with that title |
-| `recovery_required` | The device holds an interrupted export that must be recovered first; a sync (or `usb verify`) recovers it | — |
+| `recovery_required` | The device holds an interrupted export that must be recovered first, or a published generation failed and restoring the previous library failed too; the next sync (or `usb verify`) recovers it | — |
 | `other` | Anything else | — |
 
 rbl-export reports conflicts as text only, so rbx-cli derives `reason`,
@@ -434,7 +434,9 @@ Derived artwork (80×80 and 240×240 JPEGs) is cached beside it under
 `reuseDeviceAnalysis`), analysis an earlier rbx-cli export left on the
 device is used when the device's sync manifest says the track's source had
 the same size and modification time, and rbx-cli's record on the device
-(`PIONEER/rbx-cli/analysis.json`) says it was made under the same cache key.
+(`PIONEER/rbx-cli/analysis.json`) says it was made under the same cache key,
+and the sync manifest says rbl-export rendered it with the current transform
+version (another rbxport may render analysis files differently).
 Its cue lists are stripped and it is put into the cache. Analysis that
 carried a caller grid is only reused when the request brings a grid again.
 

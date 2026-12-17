@@ -6,8 +6,11 @@
 //! the first, middle and last 64 KiB, [`ANALYSIS_REVISION`], the
 //! analysis settings that change the output, and this cache's format
 //! version. The same key marks analysis an export left on a device, so
-//! both survive an rbxport bump that does not change analysis output. Value: the three files exactly as generated (empty cue lists,
-//! the analysed grid) plus the analysis facts (BPM, key, length).
+//! both survive an rbxport bump that does not change analysis output
+//! (device analysis also needs rbl-export's `TRANSFORM_VERSION` to be the
+//! one that rendered it). Value: the three files exactly as generated
+//! (empty cue lists, the analysed grid) plus the analysis facts (BPM, key,
+//! length).
 //!
 //! Layout: `<dir>/v1/<2 hex>/<64 hex>/{meta.json,ANLZ0000.DAT,.EXT,.2EX}`.
 //! Entries are written to a temporary directory and renamed into place,
@@ -29,7 +32,10 @@ const FORMAT: &str = "v1";
 /// suffixed value when rbx-cli's own pipeline changed it. rbxport exposes
 /// no such version, so this is bumped by hand: when moving to a new
 /// rbxport, read `git log OLD..NEW -- crates/rbl-analysis crates/rbl-anlz/src
-/// crates/rbl-audio/src` and change this only if the output changed.
+/// crates/rbl-audio/src` and rbl-export's analysis rendering (`render`,
+/// waveform normalisation in `crates/rbl-export/src/lib.rs`), and change
+/// this only if what rbx-cli generates changed. (Device analysis is also
+/// dropped whenever rbl-export's `TRANSFORM_VERSION` changes.)
 /// Changing it re-analyses every track once; leaving it keeps the cache.
 ///
 /// rbxport 1.13.0 changed it (beat phase and kick-band downbeat choice,

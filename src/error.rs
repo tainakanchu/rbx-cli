@@ -63,14 +63,16 @@ impl From<rbl_export::ExportError> for CliError {
             E::DeviceGone => ErrorCode::DeviceGone,
             E::Conflict(_) => ErrorCode::Conflict,
             E::Empty => ErrorCode::InvalidRequest,
-            // A failed publication (and its rollback): rbxport reported these
-            // as conflicts before it typed them, and still prints them so.
+            // A published generation that did not check out, rolled back (or
+            // needing recovery): rbxport reported these as conflicts before
+            // it typed them, and still prints them so. See
+            // `conflict::classify_publication`.
             E::Publication(_) => ErrorCode::Conflict,
             // A device's `exportLibrary.db` that cannot be read. `usb export`
-            // turns this into the `unreadable_library` conflict before it
-            // writes (see `export::conflict_error`); elsewhere (`usb
-            // inspect`/`verify`, the read-back after publication) it stays
-            // `internal`, as rbxport's earlier untyped error was.
+            // turns this into a conflict (see `export::conflict_error`);
+            // elsewhere (`usb inspect`/`verify`, rbx-cli's own read-back
+            // after an export) it stays `internal`, as rbxport's earlier
+            // untyped error was.
             E::OneLibraryRead(_) | E::OneLibrary(_) => ErrorCode::Internal,
             E::Io(e) | E::AudioSourceIo(e) | E::TrackSourceIo { source: e, .. }
                 if e.kind() == std::io::ErrorKind::NotFound =>
@@ -84,7 +86,7 @@ impl From<rbl_export::ExportError> for CliError {
         let details = match &error {
             E::Conflict(message) => Some(crate::conflict::classify(message).to_value()),
             E::Publication(publication) => {
-                Some(crate::conflict::classify(&publication.to_string()).to_value())
+                Some(crate::conflict::classify_publication(publication).to_value())
             }
             _ => None,
         };

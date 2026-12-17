@@ -546,7 +546,15 @@ fn device_analysis(
 ) -> Option<(IndexedAnalysis, Vec<AnalysisFile>)> {
     let entry = manifest_entry(ctx.manifest, key)?;
     let indexed = ctx.index.tracks.get(key)?;
-    let usable = indexed.cache_key == cache_key
+    // The files on the device are what rbl-export rendered from the
+    // analysis (cue lists, waveform fields, seek index); another transform
+    // version renders differently, so they are not this analysis any more.
+    let same_transform = ctx
+        .manifest
+        .and_then(|m| m.generation.as_ref())
+        .is_some_and(|g| g.transform_version == rbl_export::incremental::TRANSFORM_VERSION);
+    let usable = same_transform
+        && indexed.cache_key == cache_key
         && entry.size == stamp.size
         && entry.modified == stamp.modified_ns
         && !entry.anlz_dir.is_empty()
@@ -1349,6 +1357,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
                 prepared: &prepared,
                 titles: &tracks,
                 manifest: manifest.as_ref(),
+                staged: clock.reached(STAGED_STAGES),
             },
         )
     })?;
@@ -1586,6 +1595,13 @@ impl StageClock {
         }
     }
 
+    /// Whether any of `stages` was reported.
+    fn reached(&self, stages: &[&str]) -> bool {
+        stages
+            .iter()
+            .any(|s| self.stages.contains_key(s) || self.current.is_some_and(|(c, _)| c == *s))
+    }
+
     fn observe(&mut self, stage: &'static str) {
         self.observe_at(stage, Instant::now());
     }
@@ -1736,7 +1752,14 @@ struct ConflictContext<'a> {
     /// The tracks handed to rbl-export (request tracks first).
     titles: &'a [rbl_export::SourceTrack],
     manifest: Option<&'a rbl_export::Manifest>,
+    /// rbl-export had started building the new generation in its staging
+    /// area, so what it read last was that, not the device's library.
+    staged: bool,
 }
+
+/// rbl-export's stages from building the staged generation on: reads from
+/// then on are of the staged databases.
+const STAGED_STAGES: &[&str] = &["database", "verifying", "publishing", "finalizing"];
 
 /// An rbl-export error, with the request tracks a conflict concerns added
 /// to its `details` when rbx-cli can tell which they are.
@@ -1744,9 +1767,11 @@ fn conflict_error(error: rbl_export::ExportError, ctx: &ConflictContext<'_>) -> 
     use crate::conflict::{ConflictDetails, ConflictReason as R, ConflictTrack};
     let mut details = match &error {
         rbl_export::ExportError::Conflict(message) => crate::conflict::classify(message),
-        // rbl-export reads the device's `exportLibrary.db` before it writes
-        // anything: an unreadable one refuses the sync like a conflict.
-        rbl_export::ExportError::OneLibraryRead(_) => ConflictDetails::unreadable_one_library(),
+        // Before staging: the device's own `exportLibrary.db` cannot be
+        // read, and the sync is refused before anything is written. Once
+        // staging: the staged one did not read back, and the device was
+        // left as it was.
+        rbl_export::ExportError::OneLibraryRead(_) => ConflictDetails::one_library_read(ctx.staged),
         _ => return CliError::from(error),
     };
     let entry = |index: usize| {
@@ -1965,6 +1990,19 @@ mod tests {
         assert_eq!(report("publishing", 0, 0, 0, 0), ("publish", 0, 0, 0));
         assert_eq!(report("finalizing", 0, 0, 0, 0), ("publish", 0, 0, 0));
         assert_eq!(report("planning", 1, 5, 0, 0), ("export", 1, 1, 5));
+    }
+
+    #[test]
+    fn stage_clock_knows_when_staging_began() {
+        let start = Instant::now();
+        let mut clock = StageClock::new(start);
+        clock.observe_at("checking", start);
+        clock.observe_at("copying", start + Duration::from_millis(1));
+        assert!(!clock.reached(STAGED_STAGES));
+        clock.observe_at("database", start + Duration::from_millis(2));
+        assert!(clock.reached(STAGED_STAGES));
+        clock.observe_at("verifying", start + Duration::from_millis(3));
+        assert!(clock.reached(STAGED_STAGES));
     }
 
     #[test]

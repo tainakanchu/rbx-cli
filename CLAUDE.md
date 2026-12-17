@@ -44,9 +44,12 @@ RBX_CLI_UPDATE_SCHEMA=1 cargo test schema   # regenerate schema/ after changing 
   `RBXPORT_VERSION` in `src/version.rs` (tests check them against
   Cargo.toml and Cargo.lock); the toolchain follows rbxport's. Also check
   `git log OLD..NEW -- crates/rbl-analysis crates/rbl-anlz/src
-  crates/rbl-audio/src` upstream and bump `ANALYSIS_REVISION` in
-  `src/cache.rs` only if analysis output changed: it keys the analysis cache
-  and device-analysis reuse, so bumping it re-analyses every track once.
+  crates/rbl-audio/src` upstream (and rbl-export's ANLZ rendering and
+  waveform normalisation) and bump `ANALYSIS_REVISION` in `src/cache.rs`
+  only if analysis output changed: it keys the analysis cache and
+  device-analysis reuse, so bumping it re-analyses every track once.
+  Device-analysis reuse also requires the stick's rbl-export
+  `TRANSFORM_VERSION` to match (checked in code).
 - Versioning: rbx-cli X.Y.Z is built on rbxport vX.Y; Z counts rbx-cli's
   own releases on that base and resets to 0 when moving to a new rbxport
   minor. Compatibility for callers is signalled by `PROTOCOL_VERSION` and

@@ -45,13 +45,16 @@ pub enum ConflictReason {
     LibrariesDisagree,
     /// Both `PIONEER` and `.PIONEER` hold a library.
     BothRoots,
-    /// A device database cannot be read or fails its integrity check.
+    /// The device's existing database (or its settings) cannot be read, is
+    /// incomplete or fails its integrity check; nothing was written.
     UnreadableLibrary,
     /// `exportLibrary.db` has a schema version rbxport does not support.
     UnsupportedOnelibrary,
     /// Another program changed the device while the export was staging.
     DeviceChangedDuringSync,
-    /// The staged export did not verify before publication.
+    /// The new generation did not verify or read back: before publication
+    /// (the device was left as it was) or just after it (the previous
+    /// library was restored).
     StagedVerificationFailed,
     /// A device library path is invalid or points outside the device.
     InvalidDevicePath,
@@ -74,7 +77,8 @@ pub enum ConflictReason {
     /// rekordbox; nothing was changed.
     DeviceAnalysisUnusable,
     /// The device holds an interrupted export that has to be recovered
-    /// first (a sync recovers it).
+    /// first, or a published generation failed and restoring the previous
+    /// library failed too. The next sync (or `usb verify`) recovers it.
     RecoveryRequired,
     /// Anything not recognised above.
     Other,
@@ -127,12 +131,19 @@ pub struct ConflictDetails {
 }
 
 impl ConflictDetails {
-    /// `exportLibrary.db` on the device could not be read
-    /// (`ExportError::OneLibraryRead`).
+    /// `exportLibrary.db` could not be read (`ExportError::OneLibraryRead`):
+    /// the device's own before anything was written (`staged: false`,
+    /// `unreadable_library`), or the staged generation rbl-export was
+    /// checking before publishing it (`staged: true`,
+    /// `staged_verification_failed`; the device was left as it was).
     #[must_use]
-    pub fn unreadable_one_library() -> Self {
+    pub fn one_library_read(staged: bool) -> Self {
         Self {
-            reason: ConflictReason::UnreadableLibrary,
+            reason: if staged {
+                ConflictReason::StagedVerificationFailed
+            } else {
+                ConflictReason::UnreadableLibrary
+            },
             database: Some(Database::OneLibrary),
             name: None,
             device_track_id: None,
@@ -162,6 +173,44 @@ fn database_prefix(message: &str) -> Option<Database> {
     } else {
         None
     }
+}
+
+/// Classifies an `ExportError::Publication`: the new generation was
+/// published but did not check out afterwards. The device's previous
+/// library was put back (`staged_verification_failed`, or what the cause
+/// says when it is a more specific conflict), or putting it back failed too
+/// and the device needs recovery (`recovery_required`; the next sync or
+/// `usb verify` recovers it). Never a reason about the library the device
+/// held before.
+#[must_use]
+pub fn classify_publication(error: &rbl_export::PublicationError) -> ConflictDetails {
+    use rbl_export::PublicationError as P;
+    use ConflictReason as R;
+    let mut details = ConflictDetails {
+        reason: R::RecoveryRequired,
+        database: None,
+        name: None,
+        device_track_id: None,
+        tracks: Vec::new(),
+    };
+    match error {
+        P::CommitRecoveryRequired { .. } | P::VerificationRecoveryRequired { .. } => {}
+        P::PreviousLibraryRestored(cause) => {
+            if let rbl_export::ExportError::Conflict(message) = cause.as_ref() {
+                details = classify(message);
+            }
+            if matches!(
+                details.reason,
+                R::UnreadableLibrary | R::UnsupportedOnelibrary | R::RecoveryRequired | R::Other
+            ) {
+                details.reason = R::StagedVerificationFailed;
+            }
+            if matches!(cause.as_ref(), rbl_export::ExportError::OneLibraryRead(_)) {
+                details.database = Some(Database::OneLibrary);
+            }
+        }
+    }
+    details
 }
 
 /// Classifies the text of an `ExportError::Conflict` (without the
@@ -277,7 +326,6 @@ pub fn classify(message: &str) -> ConflictDetails {
         details.database = Some(Database::DeviceLibrary);
     } else if message.starts_with("OneLibrary integrity check failed")
         || message.starts_with("The device's OneLibrary catalog is incomplete")
-        || message.starts_with("could not read exportLibrary.db")
     {
         details.reason = R::UnreadableLibrary;
         details.database = Some(Database::OneLibrary);
@@ -405,7 +453,6 @@ mod tests {
             ("The Device Library's color settings are malformed or unsupported; its settings were left unchanged.", R::UnreadableLibrary, Some(D::DeviceLibrary), None, None),
             ("The Device Library's category, sort or column settings are malformed or unsupported; its settings were left unchanged.", R::UnreadableLibrary, Some(D::DeviceLibrary), None, None),
             ("The device's OneLibrary catalog is incomplete: the property table in PIONEER/rekordbox/exportLibrary.db has no row, so its schema version cannot be read.", R::UnreadableLibrary, Some(D::OneLibrary), None, None),
-            ("could not read exportLibrary.db: file is not a database", R::UnreadableLibrary, Some(D::OneLibrary), None, None),
             ("This USB's library could not be checked for My Tag names that fit before anything was changed (Cannot read Device Library: bad page). Nothing on the USB was changed.", R::UnreadableLibrary, None, None, None),
             ("This USB's library could not be checked for My Tag names that fit before anything was changed (could not read exportLibrary.db: file is not a database). Nothing on the USB was changed; its interrupted sync was not settled.", R::UnreadableLibrary, Some(D::OneLibrary), None, None),
             ("Unsupported OneLibrary schema: dbVersion is \"20000\" (expected \"10000\"); the device was left unchanged. RBXport only rewrites a catalog whose version and every table and column it knows.", R::UnsupportedOnelibrary, Some(D::OneLibrary), None, None),
@@ -430,6 +477,57 @@ mod tests {
             assert_eq!(details.name.as_deref(), *name, "{message}");
             assert_eq!(details.device_track_id, *id, "{message}");
         }
+    }
+
+    /// rbl-export's `PublicationError`s, as it builds them after a
+    /// published generation fails its read-back.
+    #[test]
+    fn publication_failures_are_not_about_the_old_library() {
+        use rbl_export::{ExportError as E, PublicationError as P};
+        let restored =
+            |cause: E| super::classify_publication(&P::PreviousLibraryRestored(Box::new(cause)));
+        let unreadable = restored(E::OneLibraryRead("file is not a database".into()));
+        assert_eq!(unreadable.reason, R::StagedVerificationFailed);
+        assert_eq!(unreadable.database, Some(D::OneLibrary));
+        let text = P::PreviousLibraryRestored(Box::new(E::OneLibraryRead(
+            "file is not a database".into(),
+        )))
+        .to_string();
+        assert_eq!(text, "could not read exportLibrary.db: file is not a database; the previous library was restored");
+        let unverified = restored(E::Conflict(
+            "Published generation did not verify: tracks 3 != 4".into(),
+        ));
+        assert_eq!(unverified.reason, R::StagedVerificationFailed);
+        let changed = restored(E::Conflict(
+            "The device changed during sync. Close other writers and retry.".into(),
+        ));
+        assert_eq!(changed.reason, R::DeviceChangedDuringSync);
+        let io = restored(E::Io(std::io::Error::other("short write")));
+        assert_eq!(io.reason, R::StagedVerificationFailed);
+        let rollback = || std::io::Error::other("rename failed");
+        let pending = super::classify_publication(&P::VerificationRecoveryRequired {
+            cause: Box::new(E::OneLibraryRead("disk I/O error".into())),
+            rollback: rollback(),
+        });
+        assert_eq!(pending.reason, R::RecoveryRequired);
+        assert_eq!(pending.database, None);
+        let commit = super::classify_publication(&P::CommitRecoveryRequired {
+            cause: std::io::Error::other("rename failed"),
+            rollback: rollback(),
+        });
+        assert_eq!(commit.reason, R::RecoveryRequired);
+    }
+
+    #[test]
+    fn one_library_reads_before_and_after_staging() {
+        assert_eq!(
+            super::ConflictDetails::one_library_read(false).reason,
+            R::UnreadableLibrary
+        );
+        assert_eq!(
+            super::ConflictDetails::one_library_read(true).reason,
+            R::StagedVerificationFailed
+        );
     }
 
     #[test]
