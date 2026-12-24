@@ -6,7 +6,7 @@
 //! parallel, then one rbl-export run copies, writes both databases,
 //! verifies the staged generation and publishes it atomically.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -364,6 +364,7 @@ struct Context<'a> {
     cache: &'a Cache,
     fingerprint: String,
     manifest: Option<&'a rbl_export::Manifest>,
+    entries: &'a ManifestIndex<'a>,
     index: &'a AnalysisIndex,
     artwork: Option<&'a ArtworkStore>,
     dry_run: bool,
@@ -377,11 +378,24 @@ fn track_key(track: &TrackInput, source: &Path) -> String {
     rbl_export::track_key(track.id.unwrap_or(0), &source.to_string_lossy())
 }
 
-fn manifest_entry<'m>(
-    manifest: Option<&'m rbl_export::Manifest>,
-    key: &str,
-) -> Option<&'m rbl_export::ManifestTrack> {
-    manifest?.tracks.iter().find(|t| t.key() == key)
+/// A manifest's tracks by `track_key`, so finding each requested track does
+/// not scan the whole list (and build every key again) per lookup.
+struct ManifestIndex<'m>(HashMap<String, &'m rbl_export::ManifestTrack>);
+
+impl<'m> ManifestIndex<'m> {
+    fn new(manifest: Option<&'m rbl_export::Manifest>) -> Self {
+        let tracks = manifest.map_or(&[][..], |m| &m.tracks);
+        let mut by_key = HashMap::with_capacity(tracks.len());
+        for track in tracks {
+            // The first entry with a key wins, as in a scan from the start.
+            by_key.entry(track.key()).or_insert(track);
+        }
+        Self(by_key)
+    }
+
+    fn get(&self, key: &str) -> Option<&'m rbl_export::ManifestTrack> {
+        self.0.get(key).copied()
+    }
 }
 
 fn elapsed_ms(since: Instant) -> u64 {
@@ -544,7 +558,7 @@ fn device_analysis(
     stamp: &SourceStamp,
     cache_key: &str,
 ) -> Option<(IndexedAnalysis, Vec<AnalysisFile>)> {
-    let entry = manifest_entry(ctx.manifest, key)?;
+    let entry = ctx.entries.get(key)?;
     let indexed = ctx.index.tracks.get(key)?;
     // The files on the device are what rbl-export rendered from the
     // analysis (cue lists, waveform fields, seek index); another transform
@@ -671,7 +685,7 @@ fn build_tracks(
     request: &ExportRequest,
     prepared: &mut [Prepared],
     destination: &Path,
-    manifest: Option<&rbl_export::Manifest>,
+    entries: &ManifestIndex<'_>,
     previous_dates: &BTreeMap<u32, String>,
 ) -> CliResult<Built> {
     let options = &request.options;
@@ -687,7 +701,7 @@ fn build_tracks(
         let tags = prep.tags.clone().unwrap_or_default();
         let meta = prep.meta.clone();
         let key = track_key(track, &prep.source);
-        let previous = manifest_entry(manifest, &key);
+        let previous = entries.get(&key);
         let keep_device = keeps_device_changes(options.on_device_changes, destination, previous);
 
         let mut analysis = std::mem::take(&mut prep.analysis);
@@ -1076,6 +1090,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
     let root_name =
         rbl_export::export_root_name_with(&destination, preferred_root).map_err(CliError::from)?;
     let manifest = rbl_export::Manifest::load(&destination);
+    let entries = ManifestIndex::new(manifest.as_ref());
     let index = AnalysisIndex::load(&destination, root_name);
     let previous_dates: BTreeMap<u32, String> = device::pdb_tracks(&destination)
         .into_iter()
@@ -1099,6 +1114,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
         cache: &args.cache,
         fingerprint: analyze::fingerprint(&options.analysis),
         manifest: manifest.as_ref(),
+        entries: &entries,
         index: &index,
         artwork: store.as_ref(),
         dry_run: args.dry_run,
@@ -1116,7 +1132,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
     for (track, prep) in request.tracks.iter().zip(&prepared) {
         let plan = prep.stamp.as_ref().map(|stamp| {
             let key = track_key(track, &prep.source);
-            let reusable = manifest_entry(manifest.as_ref(), &key).is_some_and(|entry| {
+            let reusable = entries.get(&key).is_some_and(|entry| {
                 entry.size == stamp.size
                     && entry.modified == stamp.modified_ns
                     && (options.convert.is_none() == entry.conversion.is_empty())
@@ -1179,7 +1195,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
 
     for (index, (track, prep)) in request.tracks.iter().zip(&prepared).enumerate() {
         let missing = prep.stamp.is_none();
-        let held = manifest_entry(manifest.as_ref(), &track_key(track, &prep.source)).is_some();
+        let held = entries.get(&track_key(track, &prep.source)).is_some();
         if missing && held {
             output::event(
                 "track.warning",
@@ -1212,11 +1228,11 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
                 && keeps_device_changes(
                     options.on_device_changes,
                     &destination,
-                    manifest_entry(manifest.as_ref(), &track_key(track, &prep.source)),
+                    entries.get(&track_key(track, &prep.source)),
                 );
             result.tracks.device_changes_kept += usize::from(kept);
             count_analysis(&mut result.analysis, from);
-            let held = manifest_entry(manifest.as_ref(), &track_key(track, &prep.source)).is_some();
+            let held = entries.get(&track_key(track, &prep.source)).is_some();
             let keeps_copy = prep.stamp.is_none() && held;
             result.tracks.kept_existing += usize::from(keeps_copy);
             result.tracks.skipped += usize::from(prep.stamp.is_none() && !held);
@@ -1271,7 +1287,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
         &request,
         &mut prepared,
         &destination,
-        manifest.as_ref(),
+        &entries,
         &previous_dates,
     )?;
     let mut tracks = built.tracks;
@@ -1356,7 +1372,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
                 request: &request,
                 prepared: &prepared,
                 titles: &tracks,
-                manifest: manifest.as_ref(),
+                entries: &entries,
                 staged: clock.reached(STAGED_STAGES),
             },
         )
@@ -1423,6 +1439,7 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
 
     // Record where each track's analysis came from, for the next export.
     let after = rbl_export::Manifest::load(&destination);
+    let after_entries = ManifestIndex::new(after.as_ref());
     let mut next_index = AnalysisIndex::default();
     for ((track, prep), (grid, kept)) in request
         .tracks
@@ -1459,15 +1476,13 @@ pub fn run(args: &ExportArgs) -> CliResult<ExportResult> {
         // A track whose device copy was kept is recorded under the device's
         // own path rather than the request's source, so it is found again by
         // the id and audio path the previous sync gave it.
-        let earlier = manifest_entry(manifest.as_ref(), &key);
-        let written = after.as_ref().and_then(|m| {
-            m.tracks.iter().find(|t| t.key() == key).or_else(|| {
-                earlier.and_then(|e| {
-                    m.tracks
-                        .iter()
-                        .find(|t| t.export_id == e.export_id && t.audio == e.audio)
-                })
-            })
+        let earlier = entries.get(&key);
+        let written = after_entries.get(&key).or_else(|| {
+            let (after, earlier) = (after.as_ref()?, earlier?);
+            after
+                .tracks
+                .iter()
+                .find(|t| t.export_id == earlier.export_id && t.audio == earlier.audio)
         });
         let from = if prep.stamp.is_none() {
             AnalysisSource::None
@@ -1751,7 +1766,7 @@ struct ConflictContext<'a> {
     prepared: &'a [Prepared],
     /// The tracks handed to rbl-export (request tracks first).
     titles: &'a [rbl_export::SourceTrack],
-    manifest: Option<&'a rbl_export::Manifest>,
+    entries: &'a ManifestIndex<'a>,
     /// rbl-export had started building the new generation in its staging
     /// area, so what it read last was that, not the device's library.
     staged: bool,
@@ -1776,7 +1791,8 @@ fn conflict_error(error: rbl_export::ExportError, ctx: &ConflictContext<'_>) -> 
     };
     let entry = |index: usize| {
         let track = &ctx.request.tracks[index];
-        manifest_entry(ctx.manifest, &track_key(track, &ctx.prepared[index].source))
+        ctx.entries
+            .get(&track_key(track, &ctx.prepared[index].source))
     };
     let concerned = |index: usize| ConflictTrack {
         index,
@@ -1945,8 +1961,35 @@ pub fn human(result: &ExportResult) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_index_finds_what_a_scan_finds() {
+        let track = |library_id: u64, source: &str, export_id: u32| {
+            serde_json::json!({
+                "export_id": export_id, "library_id": library_id, "source": source,
+                "audio": "", "anlz_dir": "", "size": 0, "modified": 0, "analysis": 0,
+            })
+        };
+        let manifest: rbl_export::Manifest = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "written": "",
+            "tracks": [track(7, "/a.mp3", 1), track(0, "/b.mp3", 2), track(7, "/c.mp3", 3)],
+        }))
+        .unwrap();
+        let entries = ManifestIndex::new(Some(&manifest));
+        let id = |key: &str| entries.get(key).map(|t| t.export_id);
+        assert_eq!(id("#7"), Some(1), "the first of two entries with one key");
+        assert_eq!(id("/b.mp3"), Some(2));
+        assert_eq!(
+            id("/a.mp3"),
+            None,
+            "a track with an id is not found by path"
+        );
+        assert!(ManifestIndex::new(None).get("#7").is_none());
+    }
 
     #[test]
     fn stage_clock_splits_time_by_stage() {
